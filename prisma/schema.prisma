@@ -1,0 +1,1543 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum BusinessLine {
+  DOMESTIC
+  INBOUND
+}
+
+enum RoleCode {
+  SUPER_ADMIN
+  DIRECTOR
+  SALES_MGR
+  SALES_STAFF
+  OPS_MGR
+  OPS_STAFF
+  ACCOUNTANT
+  GUIDE
+  READ_ONLY
+}
+
+enum DataScope {
+  ALL
+  DEPARTMENT
+  OWN
+  ASSIGNED
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  INACTIVE
+  ON_LEAVE
+}
+
+enum TourStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+}
+
+enum DepartureStatus {
+  PLANNED
+  CONFIRMED
+  OPERATING
+  COMPLETED
+  SETTLED
+  CANCELLED
+}
+
+enum CustomerType {
+  DOMESTIC
+  INBOUND
+  CORPORATE
+}
+
+enum CustomerSource {
+  WEBSITE
+  FACEBOOK
+  TIKTOK
+  ZALO
+  GOOGLE
+  AGENT
+  PARTNER
+  REFERRAL
+  OTHER
+}
+
+enum PassengerType {
+  ADULT
+  CHILD
+  INFANT
+  FOC
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  QUOTED
+  WON
+  LOST
+}
+
+enum InboundMarket {
+  CHINA
+  SOUTH_KOREA
+  JAPAN
+  EUROPE
+  NORTH_AMERICA
+  SOUTHEAST_ASIA
+  OTHER
+}
+
+enum SupplierType {
+  HOTEL
+  RESTAURANT
+  TRANSPORT
+  GUIDE_AGENCY
+  ATTRACTION
+  EXPERIENCE
+  AIRLINE
+  OTHER
+}
+
+enum QuotationStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  SENT
+  CONFIRMED
+  REJECTED
+  EXPIRED
+}
+
+enum PricingMode {
+  MARKUP
+  MARGIN
+}
+
+enum CostBasis {
+  PER_GROUP
+  PER_PAX
+  PER_ROOM
+}
+
+enum BookingStatus {
+  NEW
+  PENDING
+  QUOTATION_SENT
+  CONFIRMED
+  PARTIALLY_PAID
+  FULLY_PAID
+  OPERATING
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum RoomType {
+  SGL
+  DBL
+  TWN
+  TRP
+  FAMILY
+}
+
+enum ServiceOrderStatus {
+  DRAFT
+  REQUESTED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum AssignmentStatus {
+  ASSIGNED
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  REPLACED
+}
+
+enum GuideAssignmentRole {
+  MAIN_GUIDE
+  ASSISTANT
+  TOUR_LEADER
+}
+
+enum TaskPhase {
+  PRE_TOUR
+  IN_TOUR
+  POST_TOUR
+  GENERAL
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  BLOCKED
+}
+
+enum FlightDirection {
+  ARRIVAL
+  DEPARTURE
+  DOMESTIC
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  OPEN
+  RESOLVED
+}
+
+enum GuideType {
+  DOMESTIC
+  INBOUND
+  BOTH
+}
+
+enum GuideStatus {
+  ACTIVE
+  INACTIVE
+  BLACKLISTED
+}
+
+enum LanguageProficiency {
+  BASIC
+  FLUENT
+  NATIVE
+}
+
+enum VehicleType {
+  SEAT_4
+  SEAT_7
+  SEAT_16
+  SEAT_29
+  SEAT_35
+  SEAT_45
+  LIMOUSINE
+}
+
+enum VehicleOwnership {
+  OWNED
+  SUPPLIER
+}
+
+enum VehicleStatus {
+  AVAILABLE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum PaymentType {
+  DEPOSIT
+  INSTALLMENT
+  FINAL
+  EXTRA
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+  ONLINE
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  VOIDED
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PAID
+  REJECTED
+}
+
+enum ExpenseCategory {
+  TRANSPORT
+  HOTEL
+  RESTAURANT
+  GUIDE
+  TICKET
+  FLIGHT
+  OPERATION
+  ADVANCE
+  INCIDENT
+  OTHER
+}
+
+enum ExpenseStage {
+  PLANNED
+  ACTUAL
+}
+
+enum ExpensePaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+}
+
+enum AdvanceStatus {
+  ISSUED
+  SUBMITTED
+  SETTLED
+}
+
+enum ReceivableStatus {
+  OPEN
+  PARTIAL
+  OVERDUE
+  PAID
+}
+
+enum DocumentCategory {
+  QUOTATION
+  BOOKING_CONFIRM
+  ITINERARY
+  PAX_LIST
+  OP_SHEET
+  CONTRACT
+  INVOICE
+  RECEIPT
+  VOUCHER
+  SUPPLIER_DOC
+  OTHER
+}
+
+enum NotificationSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  ZALO
+  WHATSAPP
+  TELEGRAM
+}
+
+// =============================================================================
+// 1. CORE, AUTH, RBAC & AUDIT
+// =============================================================================
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  code        RoleCode         @unique
+  name        String
+  description String?
+  isSystem    Boolean          @default(true) @map("is_system")
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  module      String
+  action      String
+  code        String           @unique
+  description String?
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String    @map("role_id") @db.Uuid
+  permissionId String    @map("permission_id") @db.Uuid
+  dataScope    DataScope @default(ALL) @map("data_scope")
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model Department {
+  id        String     @id @default(uuid()) @db.Uuid
+  code      String     @unique
+  name      String
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  employees Employee[]
+
+  @@map("departments")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  roleId       String    @map("role_id") @db.Uuid
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  role                 Role                   @relation(fields: [roleId], references: [id])
+  employee             Employee?
+  guide                Guide?
+  auditLogs            AuditLog[]
+  bookingStatusChanges BookingStatusHistory[]
+  notifications        Notification[]
+  reportedIncidents    TourIncident[]
+
+  @@map("users")
+}
+
+model Employee {
+  id           String         @id @default(uuid()) @db.Uuid
+  userId       String         @unique @map("user_id") @db.Uuid
+  departmentId String         @map("department_id") @db.Uuid
+  employeeCode String         @unique @map("employee_code")
+  fullName     String         @map("full_name")
+  phone        String?
+  position     String?
+  status       EmployeeStatus @default(ACTIVE)
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  deletedAt    DateTime?      @map("deleted_at")
+
+  user                 User                  @relation(fields: [userId], references: [id])
+  department           Department            @relation(fields: [departmentId], references: [id])
+  assignedCustomers    Customer[]
+  assignedAgents       TravelAgent[]
+  assignedLeads        Lead[]
+  quotations           Quotation[]           @relation("SalesQuotations")
+  approvedQuotations   Quotation[]           @relation("ApprovedQuotations")
+  bookings             Booking[]
+  managedDepartures    Departure[]
+  interactions         CustomerInteraction[]
+  assignedTasks        OperationTask[]
+
+  @@map("employees")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  action      String
+  oldValues   Json?    @map("old_values")
+  newValues   Json?    @map("new_values")
+  ipAddress   String?  @map("ip_address")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  actorUser User? @relation(fields: [actorUserId], references: [id])
+
+  @@index([entityType, entityId, createdAt])
+  @@map("audit_logs")
+}
+
+// =============================================================================
+// 2. TOUR PRODUCT MANAGEMENT
+// =============================================================================
+
+model TourType {
+  id           String       @id @default(uuid()) @db.Uuid
+  businessLine BusinessLine @map("business_line")
+  code         String       @unique
+  name         String
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  tours Tour[]
+
+  @@map("tour_types")
+}
+
+model Tour {
+  id                 String       @id @default(uuid()) @db.Uuid
+  code               String       @unique
+  name               String
+  businessLine       BusinessLine @map("business_line")
+  tourTypeId         String       @map("tour_type_id") @db.Uuid
+  departureCity      String       @map("departure_city")
+  destinations       String[]
+  durationDays       Int          @map("duration_days")
+  durationNights     Int          @map("duration_nights")
+  minPax             Int          @default(1) @map("min_pax")
+  maxPax             Int          @default(40) @map("max_pax")
+  basePrice          Decimal      @map("base_price") @db.Decimal(18, 2)
+  currencyCode       String       @default("VND") @map("currency_code") @db.VarChar(3)
+  inclusions         String?      @db.Text
+  exclusions         String?      @db.Text
+  cancellationPolicy String?      @map("cancellation_policy") @db.Text
+  childPolicy        Json?        @map("child_policy")
+  coverImageUrl      String?      @map("cover_image_url")
+  status             TourStatus   @default(DRAFT)
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+  deletedAt          DateTime?    @map("deleted_at")
+
+  tourType       TourType            @relation(fields: [tourTypeId], references: [id])
+  versions       TourVersion[]
+  seasonalPrices TourSeasonalPrice[]
+  departures     Departure[]
+  quotations     Quotation[]
+  bookings       Booking[]
+
+  @@index([businessLine, status])
+  @@map("tours")
+}
+
+model TourVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  tourId        String   @map("tour_id") @db.Uuid
+  versionNumber Int      @map("version_number")
+  changeSummary String?  @map("change_summary")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  tour          Tour           @relation(fields: [tourId], references: [id], onDelete: Cascade)
+  itineraryDays ItineraryDay[]
+  departures    Departure[]
+
+  @@unique([tourId, versionNumber])
+  @@map("tour_versions")
+}
+
+model ItineraryDay {
+  id            String  @id @default(uuid()) @db.Uuid
+  tourVersionId String  @map("tour_version_id") @db.Uuid
+  dayNumber     Int     @map("day_number")
+  title         String
+  description   String? @db.Text
+  meals         String?
+  hotelStandard String? @map("hotel_standard")
+  overnightCity String? @map("overnight_city")
+
+  tourVersion TourVersion @relation(fields: [tourVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([tourVersionId, dayNumber])
+  @@map("itinerary_days")
+}
+
+model TourSeasonalPrice {
+  id               String   @id @default(uuid()) @db.Uuid
+  tourId           String   @map("tour_id") @db.Uuid
+  seasonName       String   @map("season_name")
+  validFrom        DateTime @map("valid_from") @db.Date
+  validTo          DateTime @map("valid_to") @db.Date
+  minPax           Int      @default(1) @map("min_pax")
+  maxPax           Int      @default(40) @map("max_pax")
+  pricePerPax      Decimal  @map("price_per_pax") @db.Decimal(18, 2)
+  singleSupplement Decimal  @default(0) @map("single_supplement") @db.Decimal(18, 2)
+  currencyCode     String   @default("VND") @map("currency_code") @db.VarChar(3)
+
+  tour Tour @relation(fields: [tourId], references: [id], onDelete: Cascade)
+
+  @@index([tourId, validFrom, validTo])
+  @@map("tour_seasonal_prices")
+}
+
+model Departure {
+  id            String          @id @default(uuid()) @db.Uuid
+  code          String          @unique
+  tourId        String          @map("tour_id") @db.Uuid
+  tourVersionId String?         @map("tour_version_id") @db.Uuid
+  businessLine  BusinessLine    @map("business_line")
+  departureDate DateTime        @map("departure_date") @db.Date
+  returnDate    DateTime        @map("return_date") @db.Date
+  maxCapacity   Int             @default(40) @map("max_capacity")
+  bookedPax     Int             @default(0) @map("booked_pax")
+  heldPax       Int             @default(0) @map("held_pax")
+  opsStaffId    String?         @map("ops_staff_id") @db.Uuid
+  status        DepartureStatus @default(PLANNED)
+  isLocked      Boolean         @default(false) @map("is_locked")
+  lockedAt      DateTime?       @map("locked_at")
+  notes         String?         @db.Text
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+  deletedAt     DateTime?       @map("deleted_at")
+
+  tour               Tour                @relation(fields: [tourId], references: [id])
+  tourVersion        TourVersion?        @relation(fields: [tourVersionId], references: [id])
+  opsStaff           Employee?           @relation(fields: [opsStaffId], references: [id])
+  bookings           Booking[]
+  operationSheet     OperationSheet?
+  serviceOrders      ServiceOrder[]
+  guideAssignments   GuideAssignment[]
+  vehicleAssignments VehicleAssignment[]
+  operationTasks     OperationTask[]
+  flightDetails      FlightDetail[]
+  incidents          TourIncident[]
+  expenses           Expense[]
+  tourAdvances       TourAdvance[]
+  roomAllocations    RoomAllocation[]
+  supplierPayables   SupplierPayable[]
+
+  @@index([businessLine, status, departureDate])
+  @@map("departures")
+}
+
+// =============================================================================
+// 3. CRM & CUSTOMER MANAGEMENT
+// =============================================================================
+
+model Customer {
+  id                  String         @id @default(uuid()) @db.Uuid
+  code                String         @unique
+  customerType        CustomerType   @map("customer_type")
+  fullName            String         @map("full_name")
+  passportName        String?        @map("passport_name")
+  phone               String?
+  email               String?
+  nationality         String?
+  language            String?
+  countryOfResidence  String?        @map("country_of_residence")
+  address             String?
+  dateOfBirth         DateTime?      @map("date_of_birth") @db.Date
+  taxCode             String?        @map("tax_code")
+  source              CustomerSource @default(OTHER)
+  dietaryRequirements String?        @map("dietary_requirements")
+  specialRequests     String?        @map("special_requests") @db.Text
+  assignedSalesId     String?        @map("assigned_sales_id") @db.Uuid
+  totalSpentVnd       Decimal        @default(0) @map("total_spent_vnd") @db.Decimal(18, 2)
+  notes               String?        @db.Text
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+  deletedAt           DateTime?      @map("deleted_at")
+
+  assignedSales Employee?             @relation(fields: [assignedSalesId], references: [id])
+  groups        CustomerGroup[]
+  passengers    Passenger[]
+  interactions  CustomerInteraction[]
+  leads         Lead[]
+  quotations    Quotation[]
+  bookings      Booking[]
+  payments      Payment[]
+  receivables   CustomerReceivable[]
+
+  @@index([phone])
+  @@index([email])
+  @@index([customerType, assignedSalesId])
+  @@map("customers")
+}
+
+model CustomerGroup {
+  id                       String   @id @default(uuid()) @db.Uuid
+  name                     String
+  representativeCustomerId String   @map("representative_customer_id") @db.Uuid
+  companyName              String?  @map("company_name")
+  expectedAdults           Int      @default(0) @map("expected_adults")
+  expectedChildren         Int      @default(0) @map("expected_children")
+  notes                    String?  @db.Text
+  createdAt                DateTime @default(now()) @map("created_at")
+  updatedAt                DateTime @updatedAt @map("updated_at")
+
+  representative Customer  @relation(fields: [representativeCustomerId], references: [id])
+  bookings       Booking[]
+
+  @@map("customer_groups")
+}
+
+model Passenger {
+  id                String        @id @default(uuid()) @db.Uuid
+  customerId        String?       @map("customer_id") @db.Uuid
+  fullName          String        @map("full_name")
+  passportName      String?       @map("passport_name")
+  gender            String?
+  dateOfBirth       DateTime?     @map("date_of_birth") @db.Date
+  passengerType     PassengerType @default(ADULT) @map("passenger_type")
+  nationality       String?
+  idCardOrPassport  String?       @map("id_card_or_passport")
+  passportExpiry    DateTime?     @map("passport_expiry") @db.Date
+  visaStatus        String?       @map("visa_status")
+  dietaryNotes      String?       @map("dietary_notes")
+  insurancePolicyNo String?       @map("insurance_policy_no")
+  phone             String?
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  customer Customer?          @relation(fields: [customerId], references: [id])
+  bookings BookingPassenger[]
+
+  @@map("passengers")
+}
+
+model CustomerInteraction {
+  id             String    @id @default(uuid()) @db.Uuid
+  customerId     String    @map("customer_id") @db.Uuid
+  employeeId     String    @map("employee_id") @db.Uuid
+  channel        String
+  summary        String    @db.Text
+  nextFollowUpAt DateTime? @map("next_follow_up_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id])
+
+  @@index([customerId, createdAt])
+  @@map("customer_interactions")
+}
+
+model Lead {
+  id                    String         @id @default(uuid()) @db.Uuid
+  code                  String         @unique
+  businessLine          BusinessLine   @map("business_line")
+  customerId            String?        @map("customer_id") @db.Uuid
+  travelAgentId         String?        @map("travel_agent_id") @db.Uuid
+  source                CustomerSource @default(OTHER)
+  expectedDepartureDate DateTime?      @map("expected_departure_date") @db.Date
+  expectedPax           Int?           @map("expected_pax")
+  budgetAmount          Decimal?       @map("budget_amount") @db.Decimal(18, 2)
+  currencyCode          String         @default("VND") @map("currency_code") @db.VarChar(3)
+  assignedSalesId       String?        @map("assigned_sales_id") @db.Uuid
+  status                LeadStatus     @default(NEW)
+  lostReason            String?        @map("lost_reason")
+  notes                 String?        @db.Text
+  createdAt             DateTime       @default(now()) @map("created_at")
+  updatedAt             DateTime       @updatedAt @map("updated_at")
+
+  customer      Customer?    @relation(fields: [customerId], references: [id])
+  travelAgent   TravelAgent? @relation(fields: [travelAgentId], references: [id])
+  assignedSales Employee?    @relation(fields: [assignedSalesId], references: [id])
+  quotations    Quotation[]
+
+  @@index([businessLine, status])
+  @@map("leads")
+}
+
+// =============================================================================
+// 4. TRAVEL AGENTS & SUPPLIERS
+// =============================================================================
+
+model TravelAgent {
+  id                    String        @id @default(uuid()) @db.Uuid
+  code                  String        @unique
+  companyName           String        @map("company_name")
+  country               String
+  market                InboundMarket @default(OTHER)
+  website               String?
+  preferredLanguage     String?       @map("preferred_language")
+  paymentTerms          String?       @map("payment_terms")
+  defaultCommissionRate Decimal       @default(0) @map("default_commission_rate") @db.Decimal(5, 2)
+  creditLimitVnd        Decimal       @default(0) @map("credit_limit_vnd") @db.Decimal(18, 2)
+  currentBalanceVnd     Decimal       @default(0) @map("current_balance_vnd") @db.Decimal(18, 2)
+  assignedSalesId       String?       @map("assigned_sales_id") @db.Uuid
+  isActive              Boolean       @default(true) @map("is_active")
+  notes                 String?       @db.Text
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+  deletedAt             DateTime?     @map("deleted_at")
+
+  assignedSales Employee?            @relation(fields: [assignedSalesId], references: [id])
+  contacts      AgentContact[]
+  contracts     AgentContract[]
+  leads         Lead[]
+  quotations    Quotation[]
+  bookings      Booking[]
+  payments      Payment[]
+  receivables   CustomerReceivable[]
+
+  @@index([market, isActive])
+  @@map("travel_agents")
+}
+
+model AgentContact {
+  id            String  @id @default(uuid()) @db.Uuid
+  travelAgentId String  @map("travel_agent_id") @db.Uuid
+  fullName      String  @map("full_name")
+  role          String?
+  email         String?
+  phone         String?
+  messagingId   String? @map("messaging_id")
+  isPrimary     Boolean @default(false) @map("is_primary")
+
+  travelAgent TravelAgent @relation(fields: [travelAgentId], references: [id], onDelete: Cascade)
+
+  @@map("agent_contacts")
+}
+
+model AgentContract {
+  id              String   @id @default(uuid()) @db.Uuid
+  travelAgentId   String   @map("travel_agent_id") @db.Uuid
+  contractNo      String   @unique @map("contract_no")
+  validFrom       DateTime @map("valid_from") @db.Date
+  validTo         DateTime @map("valid_to") @db.Date
+  commissionTerms Json?    @map("commission_terms")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  travelAgent TravelAgent @relation(fields: [travelAgentId], references: [id], onDelete: Cascade)
+
+  @@map("agent_contracts")
+}
+
+model Supplier {
+  id           String       @id @default(uuid()) @db.Uuid
+  code         String       @unique
+  name         String
+  supplierType SupplierType @map("supplier_type")
+  city         String?
+  address      String?
+  contactName  String?      @map("contact_name")
+  phone        String?
+  email        String?
+  paymentTerms String?      @map("payment_terms")
+  bankInfo     Json?        @map("bank_info")
+  rating       Decimal?     @db.Decimal(3, 2)
+  isActive     Boolean      @default(true) @map("is_active")
+  notes        String?      @db.Text
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+  deletedAt    DateTime?    @map("deleted_at")
+
+  services           SupplierService[]
+  quotationItems     QuotationItem[]
+  serviceOrders      ServiceOrder[]
+  vehicles           Vehicle[]
+  drivers            Driver[]
+  vehicleAssignments VehicleAssignment[]
+  expenses           Expense[]
+  payables           SupplierPayable[]
+
+  @@index([supplierType, city])
+  @@map("suppliers")
+}
+
+model SupplierService {
+  id              String   @id @default(uuid()) @db.Uuid
+  supplierId      String   @map("supplier_id") @db.Uuid
+  serviceName     String   @map("service_name")
+  serviceCategory String   @map("service_category")
+  unit            String
+  capacity        Int?
+  description     String?  @db.Text
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  supplier       Supplier            @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  priceLists     SupplierPriceList[]
+  quotationItems QuotationItem[]
+  serviceOrders  ServiceOrder[]
+
+  @@map("supplier_services")
+}
+
+model SupplierPriceList {
+  id                String   @id @default(uuid()) @db.Uuid
+  supplierServiceId String   @map("supplier_service_id") @db.Uuid
+  seasonName        String   @map("season_name")
+  validFrom         DateTime @map("valid_from") @db.Date
+  validTo           DateTime @map("valid_to") @db.Date
+  costPrice         Decimal  @map("cost_price") @db.Decimal(18, 2)
+  currencyCode      String   @default("VND") @map("currency_code") @db.VarChar(3)
+  weekendSurcharge  Decimal  @default(0) @map("weekend_surcharge") @db.Decimal(18, 2)
+  holidaySurcharge  Decimal  @default(0) @map("holiday_surcharge") @db.Decimal(18, 2)
+  notes             String?
+
+  supplierService SupplierService @relation(fields: [supplierServiceId], references: [id], onDelete: Cascade)
+
+  @@index([supplierServiceId, validFrom, validTo])
+  @@map("supplier_price_lists")
+}
+
+// =============================================================================
+// 5. SALES — QUOTATIONS & BOOKINGS
+// =============================================================================
+
+model Quotation {
+  id             String          @id @default(uuid()) @db.Uuid
+  code           String          @unique
+  businessLine   BusinessLine    @map("business_line")
+  leadId         String?         @map("lead_id") @db.Uuid
+  tourId         String?         @map("tour_id") @db.Uuid
+  customerId     String?         @map("customer_id") @db.Uuid
+  travelAgentId  String?         @map("travel_agent_id") @db.Uuid
+  title          String
+  departureDate  DateTime?       @map("departure_date") @db.Date
+  returnDate     DateTime?       @map("return_date") @db.Date
+  currencyCode   String          @default("VND") @map("currency_code") @db.VarChar(3)
+  exchangeRate   Decimal         @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  exchangeRateAt DateTime        @default(now()) @map("exchange_rate_at")
+  validUntil     DateTime?       @map("valid_until") @db.Date
+  salesStaffId   String          @map("sales_staff_id") @db.Uuid
+  approvedById   String?         @map("approved_by_id") @db.Uuid
+  status         QuotationStatus @default(DRAFT)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  deletedAt      DateTime?       @map("deleted_at")
+
+  lead        Lead?              @relation(fields: [leadId], references: [id])
+  tour        Tour?              @relation(fields: [tourId], references: [id])
+  customer    Customer?          @relation(fields: [customerId], references: [id])
+  travelAgent TravelAgent?       @relation(fields: [travelAgentId], references: [id])
+  salesStaff  Employee           @relation("SalesQuotations", fields: [salesStaffId], references: [id])
+  approvedBy  Employee?          @relation("ApprovedQuotations", fields: [approvedById], references: [id])
+  versions    QuotationVersion[]
+  booking     Booking?
+
+  @@index([businessLine, status, validUntil])
+  @@map("quotations")
+}
+
+model QuotationVersion {
+  id                  String      @id @default(uuid()) @db.Uuid
+  quotationId         String      @map("quotation_id") @db.Uuid
+  versionNumber       Int         @map("version_number")
+  pricingMode         PricingMode @default(MARKUP) @map("pricing_mode")
+  targetProfitPercent Decimal     @default(15) @map("target_profit_percent") @db.Decimal(6, 2)
+  totalCostVnd        Decimal     @default(0) @map("total_cost_vnd") @db.Decimal(18, 2)
+  totalSellOriginal   Decimal     @default(0) @map("total_sell_original") @db.Decimal(18, 2)
+  totalSellVnd        Decimal     @default(0) @map("total_sell_vnd") @db.Decimal(18, 2)
+  estimatedProfitVnd  Decimal     @default(0) @map("estimated_profit_vnd") @db.Decimal(18, 2)
+  itinerarySnapshot   Json?       @map("itinerary_snapshot")
+  notes               String?     @db.Text
+  createdAt           DateTime    @default(now()) @map("created_at")
+
+  quotation Quotation           @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  paxTiers  QuotationPaxTier[]
+  items     QuotationItem[]
+
+  @@unique([quotationId, versionNumber])
+  @@map("quotation_versions")
+}
+
+model QuotationPaxTier {
+  id                     String  @id @default(uuid()) @db.Uuid
+  quotationVersionId     String  @map("quotation_version_id") @db.Uuid
+  tierLabel              String  @map("tier_label")
+  payingPax              Int     @map("paying_pax")
+  focPax                 Int     @default(0) @map("foc_pax")
+  totalCostVnd           Decimal @map("total_cost_vnd") @db.Decimal(18, 2)
+  sellPricePerPaxOriginal Decimal @map("sell_price_per_pax_original") @db.Decimal(18, 2)
+  totalSellOriginal      Decimal @map("total_sell_original") @db.Decimal(18, 2)
+  estimatedProfitVnd     Decimal @map("estimated_profit_vnd") @db.Decimal(18, 2)
+
+  quotationVersion QuotationVersion @relation(fields: [quotationVersionId], references: [id], onDelete: Cascade)
+
+  @@map("quotation_pax_tiers")
+}
+
+model QuotationItem {
+  id                 String          @id @default(uuid()) @db.Uuid
+  quotationVersionId String          @map("quotation_version_id") @db.Uuid
+  dayNumber          Int?            @map("day_number")
+  category           ExpenseCategory
+  supplierId         String?         @map("supplier_id") @db.Uuid
+  supplierServiceId  String?         @map("supplier_service_id") @db.Uuid
+  description        String
+  costBasis          CostBasis       @default(PER_GROUP) @map("cost_basis")
+  quantity           Decimal         @default(1) @db.Decimal(10, 2)
+  unitCostOriginal   Decimal         @map("unit_cost_original") @db.Decimal(18, 2)
+  currencyCode       String          @default("VND") @map("currency_code") @db.VarChar(3)
+  exchangeRate       Decimal         @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  totalCostVnd       Decimal         @map("total_cost_vnd") @db.Decimal(18, 2)
+
+  quotationVersion QuotationVersion @relation(fields: [quotationVersionId], references: [id], onDelete: Cascade)
+  supplier         Supplier?        @relation(fields: [supplierId], references: [id])
+  supplierService  SupplierService? @relation(fields: [supplierServiceId], references: [id])
+
+  @@map("quotation_items")
+}
+
+model Booking {
+  id                      String         @id @default(uuid()) @db.Uuid
+  code                    String         @unique
+  businessLine            BusinessLine   @map("business_line")
+  quotationId             String?        @unique @map("quotation_id") @db.Uuid
+  tourId                  String         @map("tour_id") @db.Uuid
+  departureId             String?        @map("departure_id") @db.Uuid
+  customerId              String?        @map("customer_id") @db.Uuid
+  travelAgentId           String?        @map("travel_agent_id") @db.Uuid
+  customerGroupId         String?        @map("customer_group_id") @db.Uuid
+  bookingSource           CustomerSource @default(OTHER) @map("booking_source")
+  departureDate           DateTime       @map("departure_date") @db.Date
+  returnDate              DateTime       @map("return_date") @db.Date
+  adultCount              Int            @default(1) @map("adult_count")
+  childCount              Int            @default(0) @map("child_count")
+  infantCount             Int            @default(0) @map("infant_count")
+  focCount                Int            @default(0) @map("foc_count")
+  totalPax                Int            @default(1) @map("total_pax")
+  currencyCode            String         @default("VND") @map("currency_code") @db.VarChar(3)
+  exchangeRate            Decimal        @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  exchangeRateAt          DateTime       @default(now()) @map("exchange_rate_at")
+  totalAmountOriginal     Decimal        @default(0) @map("total_amount_original") @db.Decimal(18, 2)
+  totalAmountVnd          Decimal        @default(0) @map("total_amount_vnd") @db.Decimal(18, 2)
+  depositRequiredOriginal Decimal        @default(0) @map("deposit_required_original") @db.Decimal(18, 2)
+  paidAmountOriginal      Decimal        @default(0) @map("paid_amount_original") @db.Decimal(18, 2)
+  balanceDueOriginal      Decimal        @default(0) @map("balance_due_original") @db.Decimal(18, 2)
+  holdExpiresAt           DateTime?      @map("hold_expires_at")
+  salesStaffId            String         @map("sales_staff_id") @db.Uuid
+  status                  BookingStatus  @default(NEW)
+  specialRequests         String?        @map("special_requests") @db.Text
+  createdAt               DateTime       @default(now()) @map("created_at")
+  updatedAt               DateTime       @updatedAt @map("updated_at")
+  deletedAt               DateTime?      @map("deleted_at")
+
+  quotation       Quotation?             @relation(fields: [quotationId], references: [id])
+  tour            Tour                   @relation(fields: [tourId], references: [id])
+  departure       Departure?             @relation(fields: [departureId], references: [id])
+  customer        Customer?              @relation(fields: [customerId], references: [id])
+  travelAgent     TravelAgent?           @relation(fields: [travelAgentId], references: [id])
+  customerGroup   CustomerGroup?         @relation(fields: [customerGroupId], references: [id])
+  salesStaff      Employee               @relation(fields: [salesStaffId], references: [id])
+  passengers      BookingPassenger[]
+  roomAllocations RoomAllocation[]
+  statusHistory   BookingStatusHistory[]
+  serviceOrders   ServiceOrder[]
+  operationTasks  OperationTask[]
+  flightDetails   FlightDetail[]
+  payments        Payment[]
+  refunds         Refund[]
+  receivable      CustomerReceivable?
+
+  @@index([businessLine, status, departureDate])
+  @@index([salesStaffId])
+  @@map("bookings")
+}
+
+model BookingPassenger {
+  id              String  @id @default(uuid()) @db.Uuid
+  bookingId       String  @map("booking_id") @db.Uuid
+  passengerId     String  @map("passenger_id") @db.Uuid
+  isLeadPassenger Boolean @default(false) @map("is_lead_passenger")
+  pickupPoint     String? @map("pickup_point")
+  pickupTime      String? @map("pickup_time")
+  roomPreference  String? @map("room_preference")
+
+  booking   Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  passenger Passenger @relation(fields: [passengerId], references: [id], onDelete: Cascade)
+
+  @@unique([bookingId, passengerId])
+  @@map("booking_passengers")
+}
+
+model RoomAllocation {
+  id            String   @id @default(uuid()) @db.Uuid
+  bookingId     String   @map("booking_id") @db.Uuid
+  departureId   String?  @map("departure_id") @db.Uuid
+  roomType      RoomType @map("room_type")
+  extraBedCount Int      @default(0) @map("extra_bed_count")
+  passengerIds  String[] @map("passenger_ids")
+  notes         String?
+
+  booking   Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  departure Departure? @relation(fields: [departureId], references: [id])
+
+  @@map("room_allocations")
+}
+
+model BookingStatusHistory {
+  id          String         @id @default(uuid()) @db.Uuid
+  bookingId   String         @map("booking_id") @db.Uuid
+  fromStatus  BookingStatus? @map("from_status")
+  toStatus    BookingStatus  @map("to_status")
+  changedById String         @map("changed_by_id") @db.Uuid
+  reason      String?
+  createdAt   DateTime       @default(now()) @map("created_at")
+
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  changedBy User    @relation(fields: [changedById], references: [id])
+
+  @@index([bookingId, createdAt])
+  @@map("booking_status_history")
+}
+
+// =============================================================================
+// 6. OPERATIONS & TOUR CONTROL CENTER
+// =============================================================================
+
+model OperationSheet {
+  id                    String    @id @default(uuid()) @db.Uuid
+  departureId           String    @unique @map("departure_id") @db.Uuid
+  meetingPoint          String?   @map("meeting_point")
+  meetingTime           String?   @map("meeting_time")
+  emergencyContact      String?   @map("emergency_contact")
+  generalNotes          String?   @map("general_notes") @db.Text
+  dailyScheduleSnapshot Json?     @map("daily_schedule_snapshot")
+  lastExportedAt        DateTime? @map("last_exported_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  departure Departure @relation(fields: [departureId], references: [id], onDelete: Cascade)
+
+  @@map("operation_sheets")
+}
+
+model ServiceOrder {
+  id                   String             @id @default(uuid()) @db.Uuid
+  code                 String             @unique
+  departureId          String             @map("departure_id") @db.Uuid
+  bookingId            String?            @map("booking_id") @db.Uuid
+  supplierId           String             @map("supplier_id") @db.Uuid
+  supplierServiceId    String?            @map("supplier_service_id") @db.Uuid
+  serviceCategory      ExpenseCategory    @map("service_category")
+  serviceDateFrom      DateTime           @map("service_date_from") @db.Date
+  serviceDateTo        DateTime           @map("service_date_to") @db.Date
+  quantity             Decimal            @default(1) @db.Decimal(10, 2)
+  unitCostOriginal     Decimal            @map("unit_cost_original") @db.Decimal(18, 2)
+  currencyCode         String             @default("VND") @map("currency_code") @db.VarChar(3)
+  exchangeRate         Decimal            @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  plannedCostVnd       Decimal            @map("planned_cost_vnd") @db.Decimal(18, 2)
+  confirmationCode     String?            @map("confirmation_code")
+  confirmationDeadline DateTime?          @map("confirmation_deadline") @db.Date
+  cancellationDeadline DateTime?          @map("cancellation_deadline") @db.Date
+  status               ServiceOrderStatus @default(DRAFT)
+  notes                String?            @db.Text
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  departure       Departure        @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  booking         Booking?         @relation(fields: [bookingId], references: [id])
+  supplier        Supplier         @relation(fields: [supplierId], references: [id])
+  supplierService SupplierService? @relation(fields: [supplierServiceId], references: [id])
+  expenses        Expense[]
+
+  @@index([departureId, status])
+  @@map("service_orders")
+}
+
+model GuideAssignment {
+  id           String              @id @default(uuid()) @db.Uuid
+  departureId  String              @map("departure_id") @db.Uuid
+  guideId      String              @map("guide_id") @db.Uuid
+  startDate    DateTime            @map("start_date") @db.Date
+  endDate      DateTime            @map("end_date") @db.Date
+  role         GuideAssignmentRole @default(MAIN_GUIDE)
+  dailyRateVnd Decimal             @default(0) @map("daily_rate_vnd") @db.Decimal(18, 2)
+  totalFeeVnd  Decimal             @default(0) @map("total_fee_vnd") @db.Decimal(18, 2)
+  status       AssignmentStatus    @default(ASSIGNED)
+  rating       Int?
+  feedback     String?             @db.Text
+  createdAt    DateTime            @default(now()) @map("created_at")
+  updatedAt    DateTime            @updatedAt @map("updated_at")
+
+  departure Departure @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  guide     Guide     @relation(fields: [guideId], references: [id])
+
+  @@index([guideId, startDate, endDate])
+  @@map("guide_assignments")
+}
+
+model VehicleAssignment {
+  id             String           @id @default(uuid()) @db.Uuid
+  departureId    String           @map("departure_id") @db.Uuid
+  vehicleId      String           @map("vehicle_id") @db.Uuid
+  driverId       String?          @map("driver_id") @db.Uuid
+  supplierId     String?          @map("supplier_id") @db.Uuid
+  startDate      DateTime         @map("start_date") @db.Date
+  endDate        DateTime         @map("end_date") @db.Date
+  plannedCostVnd Decimal          @default(0) @map("planned_cost_vnd") @db.Decimal(18, 2)
+  status         AssignmentStatus @default(ASSIGNED)
+  notes          String?          @db.Text
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  departure Departure @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  vehicle   Vehicle   @relation(fields: [vehicleId], references: [id])
+  driver    Driver?   @relation(fields: [driverId], references: [id])
+  supplier  Supplier? @relation(fields: [supplierId], references: [id])
+
+  @@index([vehicleId, startDate, endDate])
+  @@map("vehicle_assignments")
+}
+
+model OperationTask {
+  id           String       @id @default(uuid()) @db.Uuid
+  departureId  String?      @map("departure_id") @db.Uuid
+  bookingId    String?      @map("booking_id") @db.Uuid
+  phase        TaskPhase    @default(PRE_TOUR)
+  title        String
+  description  String?      @db.Text
+  assignedToId String?      @map("assigned_to_id") @db.Uuid
+  dueDate      DateTime?    @map("due_date")
+  priority     TaskPriority @default(MEDIUM)
+  status       TaskStatus   @default(TODO)
+  completedAt  DateTime?    @map("completed_at")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  departure  Departure? @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  booking    Booking?   @relation(fields: [bookingId], references: [id])
+  assignedTo Employee?  @relation(fields: [assignedToId], references: [id])
+
+  @@index([status, dueDate])
+  @@map("operation_tasks")
+}
+
+model FlightDetail {
+  id             String          @id @default(uuid()) @db.Uuid
+  departureId    String          @map("departure_id") @db.Uuid
+  bookingId      String?         @map("booking_id") @db.Uuid
+  direction      FlightDirection
+  airline        String
+  flightNumber   String          @map("flight_number")
+  airportCode    String          @map("airport_code")
+  flightDatetime DateTime        @map("flight_datetime")
+  passengerCount Int             @default(1) @map("passenger_count")
+  pickupAssigned Boolean         @default(false) @map("pickup_assigned")
+  notes          String?
+
+  departure Departure @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  booking   Booking?  @relation(fields: [bookingId], references: [id])
+
+  @@map("flight_details")
+}
+
+model TourIncident {
+  id           String           @id @default(uuid()) @db.Uuid
+  departureId  String           @map("departure_id") @db.Uuid
+  reportedById String           @map("reported_by_id") @db.Uuid
+  severity     IncidentSeverity @default(MEDIUM)
+  category     String
+  description  String           @db.Text
+  resolution   String?          @db.Text
+  extraCostVnd Decimal          @default(0) @map("extra_cost_vnd") @db.Decimal(18, 2)
+  status       IncidentStatus   @default(OPEN)
+  occurredAt   DateTime         @default(now()) @map("occurred_at")
+  createdAt    DateTime         @default(now()) @map("created_at")
+
+  departure  Departure @relation(fields: [departureId], references: [id], onDelete: Cascade)
+  reportedBy User      @relation(fields: [reportedById], references: [id])
+
+  @@map("tour_incidents")
+}
+
+// =============================================================================
+// 7. RESOURCES — GUIDES & VEHICLES
+// =============================================================================
+
+model Guide {
+  id                  String      @id @default(uuid()) @db.Uuid
+  code                String      @unique
+  userId              String?     @unique @map("user_id") @db.Uuid
+  fullName            String      @map("full_name")
+  phone               String
+  email               String?
+  guideType           GuideType   @default(BOTH) @map("guide_type")
+  licenseNumber       String?     @map("license_number")
+  licenseExpiry       DateTime?   @map("license_expiry") @db.Date
+  specialties         String[]
+  operatingRegions    String[]    @map("operating_regions")
+  defaultDailyRateVnd Decimal     @default(0) @map("default_daily_rate_vnd") @db.Decimal(18, 2)
+  avgRating           Decimal?    @map("avg_rating") @db.Decimal(3, 2)
+  status              GuideStatus @default(ACTIVE)
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
+  deletedAt           DateTime?   @map("deleted_at")
+
+  user        User?             @relation(fields: [userId], references: [id])
+  languages   GuideLanguage[]
+  assignments GuideAssignment[]
+  expenses    Expense[]
+  advances    TourAdvance[]
+
+  @@map("guides")
+}
+
+model GuideLanguage {
+  id           String              @id @default(uuid()) @db.Uuid
+  guideId      String              @map("guide_id") @db.Uuid
+  languageCode String              @map("language_code") @db.VarChar(10)
+  proficiency  LanguageProficiency @default(FLUENT)
+
+  guide Guide @relation(fields: [guideId], references: [id], onDelete: Cascade)
+
+  @@unique([guideId, languageCode])
+  @@map("guide_languages")
+}
+
+model Vehicle {
+  id                  String           @id @default(uuid()) @db.Uuid
+  plateNumber         String           @unique @map("plate_number")
+  vehicleType         VehicleType      @map("vehicle_type")
+  seatCapacity        Int              @map("seat_capacity")
+  ownership           VehicleOwnership @default(SUPPLIER)
+  supplierId          String?          @map("supplier_id") @db.Uuid
+  defaultDailyCostVnd Decimal          @default(0) @map("default_daily_cost_vnd") @db.Decimal(18, 2)
+  status              VehicleStatus    @default(AVAILABLE)
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+  deletedAt           DateTime?        @map("deleted_at")
+
+  supplier    Supplier?           @relation(fields: [supplierId], references: [id])
+  assignments VehicleAssignment[]
+
+  @@map("vehicles")
+}
+
+model Driver {
+  id           String    @id @default(uuid()) @db.Uuid
+  fullName     String    @map("full_name")
+  phone        String
+  licenseClass String?   @map("license_class")
+  supplierId   String?   @map("supplier_id") @db.Uuid
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  supplier    Supplier?           @relation(fields: [supplierId], references: [id])
+  assignments VehicleAssignment[]
+
+  @@map("drivers")
+}
+
+// =============================================================================
+// 8. FINANCE & MULTI-CURRENCY
+// =============================================================================
+
+model Currency {
+  code          String  @id @db.VarChar(3)
+  name          String
+  symbol        String
+  decimalPlaces Int     @default(2) @map("decimal_places")
+  isActive      Boolean @default(true) @map("is_active")
+
+  @@map("currencies")
+}
+
+model ExchangeRate {
+  id            String   @id @default(uuid()) @db.Uuid
+  fromCurrency  String   @map("from_currency") @db.VarChar(3)
+  toCurrency    String   @default("VND") @map("to_currency") @db.VarChar(3)
+  buyRate       Decimal  @map("buy_rate") @db.Decimal(18, 6)
+  sellRate      Decimal  @map("sell_rate") @db.Decimal(18, 6)
+  effectiveFrom DateTime @default(now()) @map("effective_from")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([fromCurrency, toCurrency, effectiveFrom])
+  @@map("exchange_rates")
+}
+
+model Payment {
+  id              String        @id @default(uuid()) @db.Uuid
+  receiptNo       String        @unique @map("receipt_no")
+  bookingId       String        @map("booking_id") @db.Uuid
+  customerId      String?       @map("customer_id") @db.Uuid
+  travelAgentId   String?       @map("travel_agent_id") @db.Uuid
+  paymentType     PaymentType   @map("payment_type")
+  paymentMethod   PaymentMethod @map("payment_method")
+  currencyCode    String        @default("VND") @map("currency_code") @db.VarChar(3)
+  originalAmount  Decimal       @map("original_amount") @db.Decimal(18, 2)
+  exchangeRate    Decimal       @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  vndAmount       Decimal       @map("vnd_amount") @db.Decimal(18, 2)
+  bankFeeOriginal Decimal       @default(0) @map("bank_fee_original") @db.Decimal(18, 2)
+  fxGainLossVnd   Decimal       @default(0) @map("fx_gain_loss_vnd") @db.Decimal(18, 2)
+  paymentDate     DateTime      @map("payment_date") @db.Date
+  referenceNo     String?       @map("reference_no")
+  status          PaymentStatus @default(CONFIRMED)
+  notes           String?
+  createdAt       DateTime      @default(now()) @map("created_at")
+
+  booking     Booking      @relation(fields: [bookingId], references: [id])
+  customer    Customer?    @relation(fields: [customerId], references: [id])
+  travelAgent TravelAgent? @relation(fields: [travelAgentId], references: [id])
+  refunds     Refund[]
+
+  @@index([bookingId, paymentDate])
+  @@map("payments")
+}
+
+model Refund {
+  id                      String       @id @default(uuid()) @db.Uuid
+  refundNo                String       @unique @map("refund_no")
+  bookingId               String       @map("booking_id") @db.Uuid
+  paymentId               String?      @map("payment_id") @db.Uuid
+  currencyCode            String       @default("VND") @map("currency_code") @db.VarChar(3)
+  originalAmount          Decimal      @map("original_amount") @db.Decimal(18, 2)
+  exchangeRate            Decimal      @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  vndAmount               Decimal      @map("vnd_amount") @db.Decimal(18, 2)
+  cancellationFeeOriginal Decimal      @default(0) @map("cancellation_fee_original") @db.Decimal(18, 2)
+  reason                  String       @db.Text
+  status                  RefundStatus @default(PENDING)
+  refundedAt              DateTime?    @map("refunded_at")
+  createdAt               DateTime     @default(now()) @map("created_at")
+
+  booking Booking  @relation(fields: [bookingId], references: [id])
+  payment Payment? @relation(fields: [paymentId], references: [id])
+
+  @@map("refunds")
+}
+
+model Expense {
+  id             String               @id @default(uuid()) @db.Uuid
+  voucherNo      String               @unique @map("voucher_no")
+  departureId    String               @map("departure_id") @db.Uuid
+  serviceOrderId String?              @map("service_order_id") @db.Uuid
+  supplierId     String?              @map("supplier_id") @db.Uuid
+  guideId        String?              @map("guide_id") @db.Uuid
+  category       ExpenseCategory
+  expenseStage   ExpenseStage         @default(PLANNED) @map("expense_stage")
+  currencyCode   String               @default("VND") @map("currency_code") @db.VarChar(3)
+  originalAmount Decimal              @map("original_amount") @db.Decimal(18, 2)
+  exchangeRate   Decimal              @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  vndAmount      Decimal              @map("vnd_amount") @db.Decimal(18, 2)
+  incurredDate   DateTime             @map("incurred_date") @db.Date
+  paymentStatus  ExpensePaymentStatus @default(UNPAID) @map("payment_status")
+  notes          String?              @db.Text
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime             @updatedAt @map("updated_at")
+
+  departure    Departure         @relation(fields: [departureId], references: [id])
+  serviceOrder ServiceOrder?     @relation(fields: [serviceOrderId], references: [id])
+  supplier     Supplier?         @relation(fields: [supplierId], references: [id])
+  guide        Guide?            @relation(fields: [guideId], references: [id])
+  payables     SupplierPayable[]
+
+  @@index([departureId, expenseStage])
+  @@map("expenses")
+}
+
+model TourAdvance {
+  id                String        @id @default(uuid()) @db.Uuid
+  code              String        @unique
+  departureId       String        @map("departure_id") @db.Uuid
+  guideId           String        @map("guide_id") @db.Uuid
+  issuedAmountVnd   Decimal       @map("issued_amount_vnd") @db.Decimal(18, 2)
+  spentAmountVnd    Decimal       @default(0) @map("spent_amount_vnd") @db.Decimal(18, 2)
+  returnedAmountVnd Decimal       @default(0) @map("returned_amount_vnd") @db.Decimal(18, 2)
+  status            AdvanceStatus @default(ISSUED)
+  issuedAt          DateTime      @default(now()) @map("issued_at")
+  settledAt         DateTime?     @map("settled_at")
+  notes             String?       @db.Text
+
+  departure Departure @relation(fields: [departureId], references: [id])
+  guide     Guide     @relation(fields: [guideId], references: [id])
+
+  @@map("tour_advances")
+}
+
+model CustomerReceivable {
+  id                  String           @id @default(uuid()) @db.Uuid
+  bookingId           String           @unique @map("booking_id") @db.Uuid
+  customerId          String?          @map("customer_id") @db.Uuid
+  travelAgentId       String?          @map("travel_agent_id") @db.Uuid
+  currencyCode        String           @default("VND") @map("currency_code") @db.VarChar(3)
+  totalDueOriginal    Decimal          @map("total_due_original") @db.Decimal(18, 2)
+  paidOriginal        Decimal          @default(0) @map("paid_original") @db.Decimal(18, 2)
+  outstandingOriginal Decimal          @map("outstanding_original") @db.Decimal(18, 2)
+  outstandingVnd      Decimal          @map("outstanding_vnd") @db.Decimal(18, 2)
+  dueDate             DateTime?        @map("due_date") @db.Date
+  status              ReceivableStatus @default(OPEN)
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+
+  booking     Booking      @relation(fields: [bookingId], references: [id])
+  customer    Customer?    @relation(fields: [customerId], references: [id])
+  travelAgent TravelAgent? @relation(fields: [travelAgentId], references: [id])
+
+  @@index([status, dueDate])
+  @@map("customer_receivables")
+}
+
+model SupplierPayable {
+  id                  String           @id @default(uuid()) @db.Uuid
+  expenseId           String           @map("expense_id") @db.Uuid
+  supplierId          String           @map("supplier_id") @db.Uuid
+  departureId         String           @map("departure_id") @db.Uuid
+  currencyCode        String           @default("VND") @map("currency_code") @db.VarChar(3)
+  totalPayableOriginal Decimal         @map("total_payable_original") @db.Decimal(18, 2)
+  paidOriginal        Decimal          @default(0) @map("paid_original") @db.Decimal(18, 2)
+  outstandingOriginal Decimal          @map("outstanding_original") @db.Decimal(18, 2)
+  outstandingVnd      Decimal          @map("outstanding_vnd") @db.Decimal(18, 2)
+  dueDate             DateTime?        @map("due_date") @db.Date
+  status              ReceivableStatus @default(OPEN)
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+
+  expense   Expense   @relation(fields: [expenseId], references: [id])
+  supplier  Supplier  @relation(fields: [supplierId], references: [id])
+  departure Departure @relation(fields: [departureId], references: [id])
+
+  @@index([status, dueDate])
+  @@map("supplier_payables")
+}
+
+// =============================================================================
+// 9. DOCUMENTS & NOTIFICATIONS
+// =============================================================================
+
+model Document {
+  id              String           @id @default(uuid()) @db.Uuid
+  title           String
+  category        DocumentCategory @default(OTHER)
+  entityType      String           @map("entity_type")
+  entityId        String           @map("entity_id")
+  visibilityRoles String[]         @map("visibility_roles")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+  deletedAt       DateTime?        @map("deleted_at")
+
+  versions DocumentVersion[]
+
+  @@index([entityType, entityId])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  documentId    String   @map("document_id") @db.Uuid
+  versionNumber Int      @map("version_number")
+  fileUrl       String   @map("file_url")
+  fileName      String   @map("file_name")
+  mimeType      String   @map("mime_type")
+  fileSizeBytes Int      @map("file_size_bytes")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, versionNumber])
+  @@map("document_versions")
+}
+
+model Notification {
+  id             String               @id @default(uuid()) @db.Uuid
+  userId         String               @map("user_id") @db.Uuid
+  type           String
+  severity       NotificationSeverity @default(INFO)
+  title          String
+  message        String               @db.Text
+  entityType     String?              @map("entity_type")
+  entityId       String?              @map("entity_id")
+  channel        NotificationChannel  @default(IN_APP)
+  deliveryStatus String               @default("DELIVERED") @map("delivery_status")
+  isRead         Boolean              @default(false) @map("is_read")
+  readAt         DateTime?            @map("read_at")
+  createdAt      DateTime             @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}

@@ -1,0 +1,150 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { BookingStatus } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { requireApiPermission } from "@/lib/auth/session";
+import { recordAuditLog } from "@/lib/audit";
+
+const patchBookingSchema = z.object({
+  status: z.nativeEnum(BookingStatus),
+  reason: z.string().min(2, "Vui lòng nhập lý do cập nhật trạng thái"),
+});
+
+export async function PATCH(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiPermission("bookings", "edit");
+  if (auth.error) return auth.error;
+
+  try {
+    const { id } = await context.params;
+    const body = await request.json();
+    const parsed = patchBookingSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Dữ liệu không hợp lệ" },
+        { status: 400 }
+      );
+    }
+
+    const existing = await prisma.booking.findUnique({ where: { id } });
+    if (!existing || existing.deletedAt) {
+      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
+    }
+
+    // Rule #13: Cancelling a paid booking requires refund handling
+    if (
+      parsed.data.status === "CANCELLED" &&
+      Number(existing.paidAmountOriginal) > 0
+    ) {
+      await prisma.$transaction(async (tx) => {
+        await tx.booking.update({
+          where: { id },
+          data: { status: "CANCELLED" },
+        });
+        await tx.bookingStatusHistory.create({
+          data: {
+            bookingId: id,
+            fromStatus: existing.status,
+            toStatus: "CANCELLED",
+            changedById: auth.session.userId,
+            reason: parsed.data.reason,
+          },
+        });
+        await tx.refund.create({
+          data: {
+            refundNo: `RF-${existing.code}`,
+            bookingId: id,
+            currencyCode: existing.currencyCode,
+            originalAmount: existing.paidAmountOriginal,
+            exchangeRate: existing.exchangeRate,
+            vndAmount:
+              Number(existing.paidAmountOriginal) * Number(existing.exchangeRate),
+            reason: `Tự động khởi tạo yêu cầu hoàn tiền khi hủy booking: ${parsed.data.reason}`,
+            status: "PENDING",
+          },
+        });
+      });
+    } else {
+      await prisma.$transaction(async (tx) => {
+        await tx.booking.update({
+          where: { id },
+          data: { status: parsed.data.status },
+        });
+        await tx.bookingStatusHistory.create({
+          data: {
+            bookingId: id,
+            fromStatus: existing.status,
+            toStatus: parsed.data.status,
+            changedById: auth.session.userId,
+            reason: parsed.data.reason,
+          },
+        });
+      });
+    }
+
+    await recordAuditLog({
+      actorUserId: auth.session.userId,
+      entityType: "Booking",
+      entityId: id,
+      action: "UPDATE_STATUS",
+      oldValues: { status: existing.status },
+      newValues: { status: parsed.data.status, reason: parsed.data.reason },
+    });
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("[PATCH /api/bookings/:id]", error);
+    return NextResponse.json({ error: "Không thể cập nhật Booking." }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiPermission("bookings", "delete");
+  if (auth.error) return auth.error;
+
+  try {
+    const { id } = await context.params;
+    const existing = await prisma.booking.findUnique({
+      where: { id },
+      include: { _count: { select: { payments: true } } },
+    });
+
+    if (!existing) {
+      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
+    }
+
+    // Rule #12: Paid bookings CANNOT be deleted
+    if (Number(existing.paidAmountOriginal) > 0 || existing._count.payments > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Quy tắc bắt buộc (#12): Không được xóa Booking đã phát sinh thanh toán. Vui lòng thực hiện quy trình Hủy & Hoàn tiền.",
+        },
+        { status: 409 }
+      );
+    }
+
+    await prisma.booking.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+    });
+
+    await recordAuditLog({
+      actorUserId: auth.session.userId,
+      entityType: "Booking",
+      entityId: id,
+      action: "SOFT_DELETE",
+      oldValues: { code: existing.code, status: existing.status },
+    });
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("[DELETE /api/bookings/:id]", error);
+    return NextResponse.json({ error: "Không thể xóa Booking." }, { status: 500 });
+  }
+}
