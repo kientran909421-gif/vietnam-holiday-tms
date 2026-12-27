@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { recordAuditLog } from "@/lib/audit";
 
 const actionSchema = z.object({
@@ -37,6 +38,25 @@ export async function POST(
     const quotation = await prisma.quotation.findUnique({ where: { id } });
     if (!quotation || quotation.deletedAt) {
       return NextResponse.json({ error: "Không tìm thấy báo giá." }, { status: 404 });
+    }
+
+    const scopeError = assertSalesRecordScope(auth, quotation.salesStaffId, "báo giá");
+    if (scopeError) return scopeError;
+
+    const allowedFromStatuses: Record<typeof action, string[]> = {
+      SUBMIT: ["DRAFT", "REJECTED"],
+      APPROVE: ["PENDING_APPROVAL"],
+      REJECT: ["PENDING_APPROVAL"],
+      SEND: ["APPROVED"],
+    };
+
+    if (!allowedFromStatuses[action].includes(quotation.status)) {
+      return NextResponse.json(
+        {
+          error: `Không thể thực hiện thao tác ${action} khi báo giá đang ở trạng thái ${quotation.status}.`,
+        },
+        { status: 409 }
+      );
     }
 
     const statusMap = {

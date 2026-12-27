@@ -66,6 +66,12 @@ export async function GET() {
 export async function POST(request: Request) {
   const auth = await requireApiPermission("settings", "create");
   if (auth.error) return auth.error;
+  if (auth.session.role !== "SUPER_ADMIN") {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Super Admin mới được tạo tài khoản người dùng." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await request.json();
@@ -129,6 +135,12 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireApiPermission("settings", "edit");
   if (auth.error) return auth.error;
+  if (auth.session.role !== "SUPER_ADMIN") {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Super Admin mới được thay đổi vai trò hoặc trạng thái tài khoản." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await request.json();
@@ -152,6 +164,28 @@ export async function PATCH(request: Request) {
     });
     if (!prev) {
       return NextResponse.json({ error: "Không tìm thấy tài khoản." }, { status: 404 });
+    }
+
+    // Lockout protection: prevent demoting or deactivating the last active SUPER_ADMIN
+    const isDemotingAdmin =
+      prev.role.code === "SUPER_ADMIN" && roleId && roleId !== prev.roleId;
+    const isDeactivatingAdmin =
+      prev.role.code === "SUPER_ADMIN" && isActive === false;
+    if (isDemotingAdmin || isDeactivatingAdmin) {
+      const otherAdmins = await prisma.user.count({
+        where: {
+          id: { not: userId },
+          isActive: true,
+          email: { not: { startsWith: "deleted_" } },
+          role: { code: "SUPER_ADMIN" },
+        },
+      });
+      if (otherAdmins === 0) {
+        return NextResponse.json(
+          { error: "Bảo vệ hệ thống: Không thể hạ quyền hoặc vô hiệu hóa Super Admin duy nhất còn lại." },
+          { status: 400 }
+        );
+      }
     }
 
     const updated = await prisma.user.update({
@@ -182,6 +216,12 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const auth = await requireApiPermission("settings", "delete");
   if (auth.error) return auth.error;
+  if (auth.session.role !== "SUPER_ADMIN") {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Super Admin mới được xóa tài khoản người dùng." },
+      { status: 403 }
+    );
+  }
 
   try {
     const { searchParams } = new URL(request.url);

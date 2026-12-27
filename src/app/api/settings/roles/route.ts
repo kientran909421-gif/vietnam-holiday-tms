@@ -37,6 +37,12 @@ export async function GET() {
 export async function PUT(request: Request) {
   const auth = await requireApiPermission("settings", "edit");
   if (auth.error) return auth.error;
+  if (auth.session.role !== "SUPER_ADMIN") {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Super Admin mới được chỉnh sửa ma trận phân quyền." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await request.json();

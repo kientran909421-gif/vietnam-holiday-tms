@@ -31,6 +31,12 @@ const createPaymentSchema = z.object({
 export async function POST(request: Request) {
   const auth = await requireApiPermission("finance", "create");
   if (auth.error) return auth.error;
+  if (!["SUPER_ADMIN", "ACCOUNTANT"].includes(auth.session.role)) {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Kế toán hoặc Super Admin mới được ghi nhận phiếu thu khách hàng." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await request.json();

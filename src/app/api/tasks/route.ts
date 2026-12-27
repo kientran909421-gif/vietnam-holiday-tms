@@ -26,6 +26,19 @@ export async function GET() {
   if (auth.error) return auth.error;
 
   try {
+    const taskWhere =
+      auth.scope === "ALL"
+        ? {}
+        : auth.scope === "OWN"
+        ? auth.session.employeeId
+          ? { assignedToId: auth.session.employeeId }
+          : { id: "00000000-0000-0000-0000-000000000000" }
+        : auth.scope === "DEPARTMENT"
+        ? auth.departmentEmployeeIds.length > 0
+          ? { assignedToId: { in: auth.departmentEmployeeIds } }
+          : { id: "00000000-0000-0000-0000-000000000000" }
+        : { id: "00000000-0000-0000-0000-000000000000" };
+
     const [employees, tasks] = await Promise.all([
       prisma.employee.findMany({
         where: { deletedAt: null },
@@ -36,12 +49,7 @@ export async function GET() {
         orderBy: { employeeCode: "asc" },
       }),
       prisma.operationTask.findMany({
-        where:
-          auth.scope === "OWN" && auth.session.employeeId
-            ? { assignedToId: auth.session.employeeId }
-            : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-            ? { assignedToId: { in: auth.departmentEmployeeIds } }
-            : {},
+        where: taskWhere,
         include: {
           assignedTo: { select: { id: true, fullName: true } },
           departure: { select: { id: true, code: true } },
@@ -111,6 +119,38 @@ export async function PATCH(request: Request) {
     const parsed = patchTaskSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
+    }
+
+    const existing = await prisma.operationTask.findUnique({
+      where: { id: parsed.data.id },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: "Không tìm thấy công việc." }, { status: 404 });
+    }
+
+    if (auth.scope === "OWN") {
+      if (!auth.session.employeeId || existing.assignedToId !== auth.session.employeeId) {
+        return NextResponse.json(
+          { error: "Từ chối truy cập (403): Bạn chỉ được cập nhật công việc được giao cho mình." },
+          { status: 403 }
+        );
+      }
+    } else if (auth.scope === "DEPARTMENT") {
+      if (
+        auth.departmentEmployeeIds.length === 0 ||
+        !existing.assignedToId ||
+        !auth.departmentEmployeeIds.includes(existing.assignedToId)
+      ) {
+        return NextResponse.json(
+          { error: "Từ chối truy cập (403): Công việc này không thuộc phòng ban của bạn." },
+          { status: 403 }
+        );
+      }
+    } else if (auth.scope !== "ALL") {
+      return NextResponse.json(
+        { error: "Từ chối truy cập (403): Không đủ phạm vi quyền cập nhật công việc." },
+        { status: 403 }
+      );
     }
 
     const updated = await prisma.operationTask.update({

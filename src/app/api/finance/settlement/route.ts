@@ -16,12 +16,31 @@ const settleSchema = z.object({
 export async function POST(request: Request) {
   const auth = await requireApiPermission("finance", "approve");
   if (auth.error) return auth.error;
+  if (!["SUPER_ADMIN", "DIRECTOR", "ACCOUNTANT"].includes(auth.session.role)) {
+    return NextResponse.json(
+      { error: "Từ chối truy cập (403): Chỉ Kế toán, Ban Giám Đốc hoặc Super Admin mới được chốt khóa sổ quyết toán." },
+      { status: 403 }
+    );
+  }
 
   try {
     const body = await request.json();
     const parsed = settleSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: "Thiếu departureId." }, { status: 400 });
+    }
+
+    const existing = await prisma.departure.findUnique({
+      where: { id: parsed.data.departureId },
+    });
+    if (!existing || existing.deletedAt) {
+      return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
+    }
+    if (existing.isLocked || existing.status === "SETTLED") {
+      return NextResponse.json(
+        { error: "Chuyến tour này đã được chốt khóa sổ quyết toán trước đó." },
+        { status: 409 }
+      );
     }
 
     const dep = await prisma.$transaction(async (tx) => {

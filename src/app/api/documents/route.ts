@@ -22,7 +22,12 @@ export async function GET() {
 
   try {
     const documents = await prisma.document.findMany({
-      where: { deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...(auth.session.role !== "SUPER_ADMIN"
+          ? { visibilityRoles: { has: auth.session.role } }
+          : {}),
+      },
       include: { versions: { orderBy: { versionNumber: "desc" }, take: 1 } },
       orderBy: { createdAt: "desc" },
       take: 100,
