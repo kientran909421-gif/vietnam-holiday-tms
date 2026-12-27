@@ -13,6 +13,13 @@ export default async function SettingsPage() {
   }
 
   const canEdit = Boolean(checkLivePermission(live, "settings", "edit"));
+  const canDelete = Boolean(checkLivePermission(live, "settings", "delete"));
 
-  return <SecurityControlCenter canEdit={canEdit} />;
+  return (
+    <SecurityControlCenter
+      canEdit={canEdit}
+      canDelete={canDelete}
+      currentUserId={live.userId}
+    />
+  );
 }

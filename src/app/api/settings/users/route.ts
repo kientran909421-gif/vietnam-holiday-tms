@@ -29,6 +29,9 @@ export async function GET() {
   try {
     const [users, roles, departments] = await Promise.all([
       prisma.user.findMany({
+        where: {
+          email: { not: { startsWith: "deleted_" } },
+        },
         select: {
           id: true,
           email: true,
@@ -173,5 +176,138 @@ export async function PATCH(request: Request) {
   } catch (error) {
     console.error("[PATCH /api/settings/users]", error);
     return NextResponse.json({ error: "Không thể cập nhật tài khoản." }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  const auth = await requireApiPermission("settings", "delete");
+  if (auth.error) return auth.error;
+
+  try {
+    const { searchParams } = new URL(request.url);
+    const userId = searchParams.get("userId");
+    if (!userId) {
+      return NextResponse.json({ error: "Thiếu userId cần xóa." }, { status: 400 });
+    }
+
+    if (userId === auth.session.userId) {
+      return NextResponse.json(
+        { error: "Không thể tự xóa tài khoản Super Admin đang đăng nhập." },
+        { status: 400 }
+      );
+    }
+
+    const target = await prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        role: true,
+        employee: {
+          include: {
+            _count: {
+              select: {
+                bookings: true,
+                quotations: true,
+                managedDepartures: true,
+                assignedCustomers: true,
+                assignedAgents: true,
+                interactions: true,
+                assignedTasks: true,
+              },
+            },
+          },
+        },
+        _count: {
+          select: {
+            bookingStatusChanges: true,
+            reportedIncidents: true,
+            auditLogs: true,
+          },
+        },
+      },
+    });
+
+    if (!target) {
+      return NextResponse.json({ error: "Không tìm thấy tài khoản." }, { status: 404 });
+    }
+
+    if (target.role.code === "SUPER_ADMIN") {
+      const otherAdmins = await prisma.user.count({
+        where: {
+          id: { not: userId },
+          isActive: true,
+          email: { not: { startsWith: "deleted_" } },
+          role: { code: "SUPER_ADMIN" },
+        },
+      });
+      if (otherAdmins === 0) {
+        return NextResponse.json(
+          { error: "Không thể xóa tài khoản Super Admin duy nhất còn lại." },
+          { status: 400 }
+        );
+      }
+    }
+
+    const hasLinkedRecords =
+      target._count.bookingStatusChanges > 0 ||
+      target._count.reportedIncidents > 0 ||
+      target._count.auditLogs > 0 ||
+      (target.employee &&
+        (target.employee._count.bookings > 0 ||
+          target.employee._count.quotations > 0 ||
+          target.employee._count.managedDepartures > 0 ||
+          target.employee._count.assignedCustomers > 0 ||
+          target.employee._count.assignedAgents > 0 ||
+          target.employee._count.interactions > 0 ||
+          target.employee._count.assignedTasks > 0));
+
+    let deleteMode: "HARD_DELETE" | "SOFT_DELETE" = "HARD_DELETE";
+
+    if (hasLinkedRecords) {
+      deleteMode = "SOFT_DELETE";
+      const archivedEmail = `deleted_${Date.now()}_${target.email}`;
+      await prisma.$transaction(async (tx) => {
+        await tx.guide.updateMany({ where: { userId }, data: { userId: null } });
+        if (target.employee) {
+          await tx.employee.update({
+            where: { id: target.employee.id },
+            data: { deletedAt: new Date(), status: "INACTIVE" },
+          });
+        }
+        await tx.user.update({
+          where: { id: userId },
+          data: { isActive: false, email: archivedEmail },
+        });
+      });
+    } else {
+      await prisma.$transaction(async (tx) => {
+        await tx.guide.updateMany({ where: { userId }, data: { userId: null } });
+        await tx.notification.deleteMany({ where: { userId } });
+        if (target.employee) {
+          await tx.employee.delete({ where: { id: target.employee.id } });
+        }
+        await tx.user.delete({ where: { id: userId } });
+      });
+    }
+
+    await recordAuditLog({
+      actorUserId: auth.session.userId,
+      entityType: "User",
+      entityId: userId,
+      action: "DELETE_USER",
+      oldValues: { email: target.email, role: target.role.code },
+      newValues: { mode: deleteMode },
+    });
+
+    return NextResponse.json({
+      success: true,
+      mode: deleteMode,
+      message:
+        deleteMode === "HARD_DELETE"
+          ? `Đã xóa vĩnh viễn tài khoản ${target.email}.`
+          : `Đã xóa tài khoản ${target.email} (lưu trữ ẩn để bảo toàn lịch sử booking/kiểm toán).`,
+    });
+  } catch (error) {
+    console.error("[DELETE /api/settings/users]", error);
+    return NextResponse.json({ error: "Không thể xóa tài khoản." }, { status: 500 });
   }
 }

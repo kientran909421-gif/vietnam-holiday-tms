@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Lock, Plus, Shield, ShieldAlert, Unlock, Users } from "lucide-react";
+import { Lock, Plus, Shield, ShieldAlert, Trash2, Unlock, Users } from "lucide-react";
 import type { DataScope, RoleCode } from "@prisma/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -68,7 +68,15 @@ interface AuditLogItem {
   actorUser?: { email: string; role: { code: RoleCode; name: string } } | null;
 }
 
-export function SecurityControlCenter({ canEdit }: { canEdit: boolean }) {
+export function SecurityControlCenter({
+  canEdit,
+  canDelete,
+  currentUserId,
+}: {
+  canEdit: boolean;
+  canDelete: boolean;
+  currentUserId: string;
+}) {
   const [tab, setTab] = React.useState<"users" | "roles" | "audit">("users");
   const [users, setUsers] = React.useState<UserItem[]>([]);
   const [roles, setRoles] = React.useState<RoleItem[]>([]);
@@ -163,6 +171,27 @@ export function SecurityControlCenter({ canEdit }: { canEdit: boolean }) {
       return;
     }
     setMessage("Đã cập nhật bảo mật tài khoản (có hiệu lực ngay tại Backend).");
+    loadAll();
+  }
+
+  async function handleDeleteUser(user: UserItem) {
+    if (
+      !confirm(
+        `Xác nhận xóa tài khoản "${user.employee?.fullName || user.email}" (${user.email})? Thao tác này sẽ thu hồi toàn bộ quyền truy cập ngay lập tức.`
+      )
+    ) {
+      return;
+    }
+    setMessage(null);
+    const res = await fetch(`/api/settings/users?userId=${encodeURIComponent(user.id)}`, {
+      method: "DELETE",
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      alert(json.error || "Không thể xóa tài khoản");
+      return;
+    }
+    setMessage(json.message || "Đã xóa tài khoản thành công.");
     loadAll();
   }
 
@@ -344,23 +373,37 @@ export function SecurityControlCenter({ canEdit }: { canEdit: boolean }) {
                     </td>
                     {canEdit && (
                       <td className="px-3 py-2.5 text-right">
-                        <Button
-                          size="sm"
-                          variant={u.isActive ? "outline" : "accent"}
-                          onClick={() => handleUpdateUser(u.id, { isActive: !u.isActive })}
-                        >
-                          {u.isActive ? (
-                            <>
-                              <Lock className="h-3.5 w-3.5" />
-                              Khóa
-                            </>
-                          ) : (
-                            <>
-                              <Unlock className="h-3.5 w-3.5" />
-                              Mở khóa
-                            </>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant={u.isActive ? "outline" : "accent"}
+                            disabled={u.id === currentUserId}
+                            onClick={() => handleUpdateUser(u.id, { isActive: !u.isActive })}
+                          >
+                            {u.isActive ? (
+                              <>
+                                <Lock className="h-3.5 w-3.5" />
+                                Khóa
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="h-3.5 w-3.5" />
+                                Mở khóa
+                              </>
+                            )}
+                          </Button>
+                          {canDelete && u.id !== currentUserId && (
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              onClick={() => handleDeleteUser(u)}
+                              title="Xóa tài khoản"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Xóa
+                            </Button>
                           )}
-                        </Button>
+                        </div>
                       </td>
                     )}
                   </tr>
