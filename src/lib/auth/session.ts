@@ -1,8 +1,13 @@
-import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import type { DataScope, RoleCode } from "@prisma/client";
+import type { DataScope } from "@prisma/client";
 import type { ActionKey, ModuleKey } from "./rbac";
+import {
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  verifySessionToken,
+  type SessionUser,
+} from "./jwt";
 import {
   checkLivePermission,
   getDepartmentEmployeeIds,
@@ -10,64 +15,13 @@ import {
 } from "./permissions-db";
 import { recordAuditLog } from "@/lib/audit";
 
-export const SESSION_COOKIE_NAME = "vh_tms_session";
-
-export interface SessionUser {
-  userId: string;
-  email: string;
-  fullName: string;
-  role: RoleCode;
-  employeeId?: string;
-  departmentId?: string;
-  guideId?: string;
-}
+export { SESSION_COOKIE_NAME, signSessionToken, verifySessionToken, type SessionUser };
 
 export interface AuthorizedApiContext {
   session: SessionUser;
   scope: DataScope;
   departmentEmployeeIds: string[];
   permissionMap: Record<string, DataScope>;
-}
-
-function getSecretKey(): Uint8Array {
-  const secret = process.env.AUTH_SECRET;
-  if (process.env.NODE_ENV === "production") {
-    if (!secret || secret.length < 32) {
-      throw new Error(
-        "CRITICAL SECURITY ERROR: AUTH_SECRET must be set (>= 32 characters) in production."
-      );
-    }
-    return new TextEncoder().encode(secret);
-  }
-  return new TextEncoder().encode(
-    secret || "vietnam-holiday-dev-only-secret-change-in-production-32chars"
-  );
-}
-
-export async function signSessionToken(payload: SessionUser): Promise<string> {
-  return new SignJWT({ ...payload })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime("12h")
-    .sign(getSecretKey());
-}
-
-export async function verifySessionToken(token: string): Promise<SessionUser | null> {
-  try {
-    const { payload } = await jwtVerify(token, getSecretKey());
-    if (!payload.userId || !payload.email || !payload.role) return null;
-    return {
-      userId: String(payload.userId),
-      email: String(payload.email),
-      fullName: String(payload.fullName || payload.email),
-      role: payload.role as RoleCode,
-      employeeId: payload.employeeId ? String(payload.employeeId) : undefined,
-      departmentId: payload.departmentId ? String(payload.departmentId) : undefined,
-      guideId: payload.guideId ? String(payload.guideId) : undefined,
-    };
-  } catch {
-    return null;
-  }
 }
 
 export async function getSession(): Promise<SessionUser | null> {
@@ -96,7 +50,6 @@ export async function clearSessionCookie(): Promise<void> {
 
 /**
  * Authoritative Backend RBAC + Live DB Account Status + DataScope Guard.
- * Logs every 403 ACCESS_DENIED attempt to immutable audit_logs.
  */
 export async function requireApiPermission(
   module: ModuleKey,

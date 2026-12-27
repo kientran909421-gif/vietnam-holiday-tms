@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
+import { canTransitionBookingStatus } from "@/lib/booking/state-machine";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -153,20 +154,40 @@ export async function PATCH(
       );
     }
 
-    const existing = await prisma.booking.findUnique({ where: { id } });
-    if (!existing || existing.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
-    }
+    // BUG-03: Lock Booking row inside ACID transaction via SELECT ... FOR UPDATE
+    const txResult = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM bookings WHERE id = ${id}::uuid FOR UPDATE`;
 
-    // P0-1: Enforce Row-Level DataScope on PATCH
-    const scopeError = assertSalesRecordScope(auth, existing.salesStaffId, "Booking");
-    if (scopeError) return scopeError;
+      const existing = await tx.booking.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) {
+        return { kind: "NOT_FOUND" as const };
+      }
 
-    const isCancelling =
-      parsed.data.status === "CANCELLED" && existing.status !== "CANCELLED";
+      const scopeError = assertSalesRecordScope(auth, existing.salesStaffId, "Booking");
+      if (scopeError) {
+        return { kind: "FORBIDDEN" as const, response: scopeError };
+      }
 
-    // Rule #13 & P1-4: Cancelling releases departure seats, closes AR, and creates Refund if paid
-    await prisma.$transaction(async (tx) => {
+      // Idempotent cancellation: if already CANCELLED, do not decrement bookedPax or create Refund again
+      if (existing.status === "CANCELLED" && parsed.data.status === "CANCELLED") {
+        return {
+          kind: "IDEMPOTENT" as const,
+          fromStatus: existing.status,
+          code: existing.code,
+        };
+      }
+
+      if (!canTransitionBookingStatus(existing.status, parsed.data.status)) {
+        return {
+          kind: "INVALID_TRANSITION" as const,
+          fromStatus: existing.status,
+          toStatus: parsed.data.status,
+        };
+      }
+
+      const isCancelling =
+        parsed.data.status === "CANCELLED" && existing.status !== "CANCELLED";
+
       await tx.booking.update({
         where: { id },
         data: { status: parsed.data.status },
@@ -184,6 +205,7 @@ export async function PATCH(
 
       if (isCancelling) {
         if (existing.departureId) {
+          await tx.$executeRaw`SELECT id FROM departures WHERE id = ${existing.departureId}::uuid FOR UPDATE`;
           const dep = await tx.departure.findUnique({ where: { id: existing.departureId } });
           if (dep) {
             await tx.departure.update({
@@ -202,31 +224,66 @@ export async function PATCH(
           },
         });
 
+        // Cancel any direct booking-level unpaid PLANNED service orders if linked
+        await tx.serviceOrder.updateMany({
+          where: { bookingId: id, status: { in: ["DRAFT", "REQUESTED"] } },
+          data: { status: "CANCELLED" },
+        });
+
         if (Number(existing.paidAmountOriginal) > 0) {
-          await tx.refund.create({
-            data: {
-              refundNo: generateCode("RF"),
-              bookingId: id,
-              currencyCode: existing.currencyCode,
-              originalAmount: existing.paidAmountOriginal,
-              exchangeRate: existing.exchangeRate,
-              vndAmount: Number(
-                (Number(existing.paidAmountOriginal) * Number(existing.exchangeRate)).toFixed(2)
-              ),
-              reason: `Yêu cầu hoàn tiền khi hủy booking ${existing.code}: ${parsed.data.reason}`,
-              status: "PENDING",
-            },
+          const existingRefund = await tx.refund.findFirst({
+            where: { bookingId: id, status: { in: ["PENDING", "APPROVED", "PAID"] } },
           });
+          if (!existingRefund) {
+            await tx.refund.create({
+              data: {
+                refundNo: generateCode("RF"),
+                bookingId: id,
+                currencyCode: existing.currencyCode,
+                originalAmount: existing.paidAmountOriginal,
+                exchangeRate: existing.exchangeRate,
+                vndAmount: Number(
+                  (Number(existing.paidAmountOriginal) * Number(existing.exchangeRate)).toFixed(2)
+                ),
+                reason: `Yêu cầu hoàn tiền khi hủy booking ${existing.code}: ${parsed.data.reason}`,
+                status: "PENDING",
+              },
+            });
+          }
         }
       }
+
+      return { kind: "UPDATED" as const, fromStatus: existing.status };
     });
+
+    if (txResult.kind === "NOT_FOUND") {
+      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
+    }
+    if (txResult.kind === "FORBIDDEN") {
+      return txResult.response;
+    }
+    if (txResult.kind === "INVALID_TRANSITION") {
+      return NextResponse.json(
+        {
+          error: `Chuyển trạng thái không hợp lệ: không thể chuyển Booking từ '${txResult.fromStatus}' sang '${txResult.toStatus}'.`,
+        },
+        { status: 409 }
+      );
+    }
+    if (txResult.kind === "IDEMPOTENT") {
+      return NextResponse.json({
+        success: true,
+        alreadyCancelled: true,
+        message: `Booking ${txResult.code} đã ở trạng thái CANCELLED trước đó.`,
+      });
+    }
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
       entityType: "Booking",
       entityId: id,
       action: "UPDATE_STATUS",
-      oldValues: { status: existing.status },
+      oldValues: { status: txResult.fromStatus },
       newValues: { status: parsed.data.status, reason: parsed.data.reason },
     });
 

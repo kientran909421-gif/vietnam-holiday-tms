@@ -1,0 +1,57 @@
+name: CI Verification (No Production Deploy)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["feature/*", "fix/*"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: vietnam_holiday_tms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:test_password@localhost:5432/vietnam_holiday_tms_test?schema=public
+      DIRECT_URL: postgresql://postgres:test_password@localhost:5432/vietnam_holiday_tms_test?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:test_password@localhost:5432/vietnam_holiday_tms_test?schema=public
+      AUTH_SECRET: ci-test-secret-only-32-characters-minimum-length
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npm run db:generate
+
+      - name: TypeScript Typecheck
+        run: npm run typecheck
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Unit Tests
+        run: npm run test
+
+      - name: Production Build Verification
+        run: npm run build

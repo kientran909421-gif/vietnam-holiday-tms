@@ -9,7 +9,6 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
-import { getDataScope } from "@/lib/auth/rbac";
 import { generateCode } from "@/lib/code-generator";
 import { calculateQuotationPricing } from "@/lib/pricing/calculator";
 import { recordAuditLog } from "@/lib/audit";

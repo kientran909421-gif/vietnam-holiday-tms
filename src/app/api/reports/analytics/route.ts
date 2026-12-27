@@ -2,18 +2,18 @@ import { NextResponse } from "next/server";
 import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { sanitizeCsvCell } from "@/lib/csv";
 
-function sanitizeCsvCell(value: string): string {
-  const escaped = value.replace(/"/g, '""');
-  const safe = /^[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
-  return `"${safe}"`;
-}
-
+/**
+ * GET /api/reports/analytics — Resolves BUG-10 & BUG-19:
+ * - Enforces DataScope consistently across bookings, expenses, and quotations
+ * - Requires reports:export for CSV download
+ * - Applies sanitizeCsvCell to ALL string columns
+ */
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const format = searchParams.get("format");
 
-  // P1-3: Require reports:export for CSV download, reports:view otherwise
   const auth = await requireApiPermission("reports", format === "csv" ? "export" : "view");
   if (auth.error) return auth.error;
 
@@ -22,13 +22,45 @@ export async function GET(request: Request) {
     const blFilter =
       bl === "DOMESTIC" || bl === "INBOUND" ? (bl as BusinessLine) : undefined;
 
+    const safeEmpId = auth.session.employeeId ?? "00000000-0000-0000-0000-000000000000";
+    const safeDeptIds =
+      auth.departmentEmployeeIds.length > 0
+        ? auth.departmentEmployeeIds
+        : ["00000000-0000-0000-0000-000000000000"];
+
     const bookingScopeWhere: Prisma.BookingWhereInput = {
       deletedAt: null,
       ...(blFilter ? { businessLine: blFilter } : {}),
-      ...(auth.scope === "OWN" && auth.session.employeeId
-        ? { salesStaffId: auth.session.employeeId }
-        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
+      ...(auth.scope === "OWN"
+        ? { salesStaffId: safeEmpId }
+        : auth.scope === "DEPARTMENT"
+        ? { salesStaffId: { in: safeDeptIds } }
+        : auth.scope === "ASSIGNED"
+        ? { departure: { opsStaffId: safeEmpId } }
+        : {}),
+    };
+
+    const departureScopeWhere: Prisma.DepartureWhereInput = {
+      deletedAt: null,
+      ...(blFilter ? { businessLine: blFilter } : {}),
+      ...(auth.scope === "OWN"
+        ? { bookings: { some: { salesStaffId: safeEmpId } } }
+        : auth.scope === "DEPARTMENT"
+        ? { bookings: { some: { salesStaffId: { in: safeDeptIds } } } }
+        : auth.scope === "ASSIGNED"
+        ? { opsStaffId: safeEmpId }
+        : {}),
+    };
+
+    const quotationScopeWhere: Prisma.QuotationWhereInput = {
+      deletedAt: null,
+      ...(blFilter ? { businessLine: blFilter } : {}),
+      ...(auth.scope === "OWN"
+        ? { salesStaffId: safeEmpId }
+        : auth.scope === "DEPARTMENT"
+        ? { salesStaffId: { in: safeDeptIds } }
+        : auth.scope === "ASSIGNED"
+        ? { salesStaffId: safeEmpId }
         : {}),
     };
 
@@ -45,19 +77,11 @@ export async function GET(request: Request) {
       prisma.expense.findMany({
         where: {
           expenseStage: "ACTUAL",
-          ...(blFilter ? { departure: { businessLine: blFilter } } : {}),
+          departure: departureScopeWhere,
         },
       }),
       prisma.quotation.findMany({
-        where: {
-          deletedAt: null,
-          ...(blFilter ? { businessLine: blFilter } : {}),
-          ...(auth.scope === "OWN" && auth.session.employeeId
-            ? { salesStaffId: auth.session.employeeId }
-            : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-            ? { salesStaffId: { in: auth.departmentEmployeeIds } }
-            : {}),
-        },
+        where: quotationScopeWhere,
         select: { status: true },
       }),
     ]);
@@ -67,7 +91,6 @@ export async function GET(request: Request) {
     );
     const cancelledCount = bookings.length - activeBookings.length;
 
-    // 1. Monthly Revenue
     const monthlyMap = new Map<string, number>();
     for (const b of activeBookings) {
       const month = b.departureDate.toISOString().slice(0, 7);
@@ -77,7 +100,6 @@ export async function GET(request: Request) {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([month, revenue]) => ({ month, revenue }));
 
-    // 2. Booking by Source
     const sourceMap = new Map<string, number>();
     for (const b of activeBookings) {
       sourceMap.set(b.bookingSource, (sourceMap.get(b.bookingSource) ?? 0) + 1);
@@ -87,7 +109,6 @@ export async function GET(request: Request) {
       count,
     }));
 
-    // 3. Top Tours
     const tourMap = new Map<string, { name: string; bookings: number; revenue: number }>();
     for (const b of activeBookings) {
       const prev = tourMap.get(b.tour.code) ?? { name: b.tour.name, bookings: 0, revenue: 0 };
@@ -99,7 +120,6 @@ export async function GET(request: Request) {
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 10);
 
-    // 4. Cost Structure
     const costMap = new Map<string, number>();
     for (const e of expenses) {
       costMap.set(e.category, (costMap.get(e.category) ?? 0) + Number(e.vndAmount));
@@ -109,7 +129,6 @@ export async function GET(request: Request) {
       amount,
     }));
 
-    // 5. Inbound Markets
     const marketMap = new Map<string, number>();
     for (const b of activeBookings) {
       if (b.travelAgent?.market) {
@@ -124,7 +143,6 @@ export async function GET(request: Request) {
       revenue,
     }));
 
-    // 6. Conversion & Cancellation Rates
     const confirmedQuotes = quotations.filter((q) => q.status === "CONFIRMED").length;
     const quotationConversionRate =
       quotations.length > 0 ? Number(((confirmedQuotes / quotations.length) * 100).toFixed(1)) : 0;
@@ -136,13 +154,13 @@ export async function GET(request: Request) {
       const rows = bookings
         .map((b) =>
           [
-            b.code,
-            b.businessLine,
+            sanitizeCsvCell(b.code),
+            sanitizeCsvCell(b.businessLine),
             sanitizeCsvCell(b.tour.name),
-            b.departureDate.toISOString().slice(0, 10),
-            b.totalPax,
-            b.totalAmountVnd,
-            b.status,
+            sanitizeCsvCell(b.departureDate.toISOString().slice(0, 10)),
+            sanitizeCsvCell(b.totalPax),
+            sanitizeCsvCell(Number(b.totalAmountVnd)),
+            sanitizeCsvCell(b.status),
           ].join(",")
         )
         .join("\n");
@@ -156,6 +174,7 @@ export async function GET(request: Request) {
     }
 
     return NextResponse.json({
+      appliedScope: auth.scope,
       metrics: {
         totalBookings: bookings.length,
         activeBookings: activeBookings.length,

@@ -155,9 +155,9 @@ export const RBAC_MATRIX: Record<RoleCode, Partial<Record<ModuleKey, PermissionR
   },
   GUIDE: {
     tours: { actions: VIEW_ONLY, scope: "ASSIGNED" },
-    operations: { actions: ["view", "edit"], scope: "ASSIGNED" },
+    operations: { actions: VIEW_ONLY, scope: "ASSIGNED" },
     guides: { actions: VIEW_ONLY, scope: "OWN" },
-    finance: { actions: ["view", "create"], scope: "ASSIGNED" },
+    finance: { actions: VIEW_ONLY, scope: "ASSIGNED" },
     hr: { actions: ["view", "edit"], scope: "OWN" },
     documents: { actions: VIEW_ONLY, scope: "ASSIGNED" },
   },

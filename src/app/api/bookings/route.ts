@@ -3,7 +3,6 @@ import { z } from "zod";
 import { BusinessLine, CustomerSource, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
-import { getDataScope } from "@/lib/auth/rbac";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 

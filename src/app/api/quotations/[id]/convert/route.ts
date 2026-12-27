@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
@@ -6,13 +7,10 @@ import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
 /**
- * Zero-Re-Entry Pipeline Convert (Rule #16, #17, #19):
- * Quotation -> ACID Transaction creating:
- * 1. Departure + OperationSheet
- * 2. Booking + BookingStatusHistory
- * 3. CustomerReceivable (AR)
- * 4. Planned Expenses copied automatically from QuotationItems
- * 5. Pre-Tour / In-Tour / Post-Tour OperationTask checklist
+ * Zero-Re-Entry Pipeline Convert (Resolves BUG-08 Concurrency Race):
+ * - Locks quotation row inside ACID transaction via SELECT ... FOR UPDATE
+ * - Checks status (APPROVED/SENT), validUntil, and existing booking INSIDE the lock
+ * - Maps Prisma P2002 unique constraint conflict to HTTP 409 Conflict
  */
 export async function POST(
   _request: Request,
@@ -23,75 +21,73 @@ export async function POST(
 
   try {
     const { id } = await context.params;
-    const quotation = await prisma.quotation.findUnique({
-      where: { id },
-      include: {
-        booking: true,
-        versions: {
-          orderBy: { versionNumber: "desc" },
-          take: 1,
-          include: { paxTiers: true, items: true },
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      // Lock Quotation row first to serialize concurrent convert requests
+      await tx.$executeRaw`SELECT id FROM quotations WHERE id = ${id}::uuid FOR UPDATE`;
+
+      const quotation = await tx.quotation.findUnique({
+        where: { id },
+        include: {
+          booking: true,
+          versions: {
+            orderBy: { versionNumber: "desc" },
+            take: 1,
+            include: { paxTiers: true, items: true },
+          },
         },
-      },
-    });
-
-    if (!quotation || quotation.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy báo giá." }, { status: 404 });
-    }
-
-    // P0-1: Enforce Row-Level DataScope
-    const scopeError = assertSalesRecordScope(auth, quotation.salesStaffId, "Báo giá");
-    if (scopeError) return scopeError;
-
-    // P0-4: Block converting DRAFT / REJECTED / EXPIRED quotations
-    if (!["APPROVED", "SENT"].includes(quotation.status)) {
-      return NextResponse.json(
-        {
-          error: `Chỉ được chuyển sang Booking khi báo giá đã được duyệt (APPROVED) hoặc đã gửi khách (SENT). Trạng thái hiện tại: ${quotation.status}.`,
-        },
-        { status: 400 }
-      );
-    }
-    if (quotation.validUntil && quotation.validUntil < new Date()) {
-      await prisma.quotation.update({
-        where: { id: quotation.id },
-        data: { status: "EXPIRED" },
       });
-      return NextResponse.json(
-        { error: "Báo giá đã hết hạn hiệu lực (validUntil). Vui lòng tạo phiên bản mới trước khi chốt Booking." },
-        { status: 400 }
-      );
-    }
-    if (quotation.booking) {
-      return NextResponse.json(
-        { error: `Báo giá này đã được chuyển thành Booking ${quotation.booking.code}.` },
-        { status: 409 }
-      );
-    }
-    if (!quotation.tourId) {
-      return NextResponse.json(
-        { error: "Báo giá cần được gắn với một sản phẩm Tour trước khi chuyển thành Booking." },
-        { status: 400 }
-      );
-    }
 
-    const latestVersion = quotation.versions[0];
-    const tier = latestVersion?.paxTiers[0];
-    const adultCount = tier?.payingPax ?? 2;
-    const focCount = tier?.focPax ?? 0;
-    const totalPax = adultCount + focCount;
-    const totalOriginal = Number(latestVersion?.totalSellOriginal ?? 0);
-    const totalVnd = Number(latestVersion?.totalSellVnd ?? 0);
-    const depDate = quotation.departureDate ?? new Date(Date.now() + 7 * 86400000);
-    const retDate = quotation.returnDate ?? new Date(depDate.getTime() + 2 * 86400000);
-    const preTourDue = new Date(depDate.getTime() - 2 * 86400000);
+      if (!quotation || quotation.deletedAt) {
+        return { kind: "NOT_FOUND" as const };
+      }
 
-    const result = await prisma.$transaction(async (tx) => {
-      // 1. Create Departure & Operation Sheet automatically
+      const scopeError = assertSalesRecordScope(auth, quotation.salesStaffId, "Báo giá");
+      if (scopeError) {
+        return { kind: "FORBIDDEN" as const, response: scopeError };
+      }
+
+      if (quotation.booking) {
+        return {
+          kind: "ALREADY_CONVERTED" as const,
+          bookingCode: quotation.booking.code,
+        };
+      }
+
+      if (!["APPROVED", "SENT"].includes(quotation.status)) {
+        return {
+          kind: "INVALID_STATUS" as const,
+          status: quotation.status,
+        };
+      }
+
+      if (quotation.validUntil && quotation.validUntil < new Date()) {
+        await tx.quotation.update({
+          where: { id: quotation.id },
+          data: { status: "EXPIRED" },
+        });
+        return { kind: "EXPIRED" as const };
+      }
+
+      if (!quotation.tourId) {
+        return { kind: "MISSING_TOUR" as const };
+      }
+
+      const latestVersion = quotation.versions[0];
+      const tier = latestVersion?.paxTiers[0];
+      const adultCount = tier?.payingPax ?? 2;
+      const focCount = tier?.focPax ?? 0;
+      const totalPax = adultCount + focCount;
+      const totalOriginal = Number(latestVersion?.totalSellOriginal ?? 0);
+      const totalVnd = Number(latestVersion?.totalSellVnd ?? 0);
+      const depDate = quotation.departureDate ?? new Date(Date.now() + 7 * 86400000);
+      const retDate = quotation.returnDate ?? new Date(depDate.getTime() + 2 * 86400000);
+      const preTourDue = new Date(depDate.getTime() - 2 * 86400000);
+
       const departure = await tx.departure.create({
         data: {
           code: generateCode("DEP"),
-          tourId: quotation.tourId!,
+          tourId: quotation.tourId,
           businessLine: quotation.businessLine,
           departureDate: depDate,
           returnDate: retDate,
@@ -106,13 +102,12 @@ export async function POST(
         },
       });
 
-      // 2. Create Booking
       const booking = await tx.booking.create({
         data: {
           code: generateCode("BK"),
           businessLine: quotation.businessLine,
           quotationId: quotation.id,
-          tourId: quotation.tourId!,
+          tourId: quotation.tourId,
           departureId: departure.id,
           customerId: quotation.customerId,
           travelAgentId: quotation.travelAgentId,
@@ -142,7 +137,6 @@ export async function POST(
         },
       });
 
-      // 3. Create Customer Receivable (AR)
       await tx.customerReceivable.create({
         data: {
           bookingId: booking.id,
@@ -158,7 +152,6 @@ export async function POST(
         },
       });
 
-      // 4. Zero-Re-Entry: Copy QuotationItems -> Planned Expenses for Ops & Finance
       const quoteItems = latestVersion?.items ?? [];
       for (const item of quoteItems) {
         await tx.expense.create({
@@ -178,7 +171,6 @@ export async function POST(
         });
       }
 
-      // 5. Auto-generate Operations Checklist Tasks (Domestic & Inbound aware)
       const defaultTasks = [
         {
           phase: "PRE_TOUR" as const,
@@ -224,30 +216,84 @@ export async function POST(
         })),
       });
 
-      // 6. Mark Quotation CONFIRMED
       await tx.quotation.update({
         where: { id: quotation.id },
         data: { status: "CONFIRMED" },
       });
 
-      return { booking, departure, plannedExpensesCount: quoteItems.length };
+      return {
+        kind: "CONVERTED" as const,
+        quotationCode: quotation.code,
+        booking,
+        departure,
+        plannedExpensesCount: quoteItems.length,
+      };
     });
+
+    if (txResult.kind === "NOT_FOUND") {
+      return NextResponse.json({ error: "Không tìm thấy báo giá." }, { status: 404 });
+    }
+    if (txResult.kind === "FORBIDDEN") {
+      return txResult.response;
+    }
+    if (txResult.kind === "ALREADY_CONVERTED") {
+      return NextResponse.json(
+        { error: `Báo giá này đã được chuyển thành Booking ${txResult.bookingCode}.` },
+        { status: 409 }
+      );
+    }
+    if (txResult.kind === "INVALID_STATUS") {
+      return NextResponse.json(
+        {
+          error: `Chỉ được chuyển sang Booking khi báo giá đã APPROVED hoặc SENT (hiện tại: ${txResult.status}).`,
+        },
+        { status: 400 }
+      );
+    }
+    if (txResult.kind === "EXPIRED") {
+      return NextResponse.json(
+        { error: "Báo giá đã hết hạn hiệu lực (validUntil). Vui lòng tạo phiên bản mới." },
+        { status: 400 }
+      );
+    }
+    if (txResult.kind === "MISSING_TOUR") {
+      return NextResponse.json(
+        { error: "Báo giá cần gắn sản phẩm Tour trước khi chuyển thành Booking." },
+        { status: 400 }
+      );
+    }
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
       entityType: "Booking",
-      entityId: result.booking.id,
+      entityId: txResult.booking.id,
       action: "CONVERT_FROM_QUOTATION",
       newValues: {
-        quotationCode: quotation.code,
-        bookingCode: result.booking.code,
-        departureCode: result.departure.code,
-        plannedExpensesCount: result.plannedExpensesCount,
+        quotationCode: txResult.quotationCode,
+        bookingCode: txResult.booking.code,
+        departureCode: txResult.departure.code,
+        plannedExpensesCount: txResult.plannedExpensesCount,
       },
     });
 
-    return NextResponse.json(result, { status: 201 });
+    return NextResponse.json(
+      {
+        booking: txResult.booking,
+        departure: txResult.departure,
+        plannedExpensesCount: txResult.plannedExpensesCount,
+      },
+      { status: 201 }
+    );
   } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      return NextResponse.json(
+        { error: "Xung đột đồng thời: Báo giá đã được chuyển đổi hoặc trùng mã chứng từ." },
+        { status: 409 }
+      );
+    }
     console.error("[POST /api/quotations/:id/convert]", error);
     return NextResponse.json(
       { error: "Không thể chuyển báo giá thành Booking." },
