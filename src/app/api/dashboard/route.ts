@@ -35,11 +35,21 @@ export async function GET(request: Request) {
       status: { notIn: ["CANCELLED", "REFUNDED"] },
       ...(businessLineFilter ? { businessLine: businessLineFilter } : {}),
       ...(fromParam || toParam ? { departureDate: dateFilter } : {}),
+      ...(auth.scope === "OWN" && auth.session.employeeId
+        ? { salesStaffId: auth.session.employeeId }
+        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
+        : auth.scope === "ASSIGNED" && auth.session.employeeId
+        ? { departure: { opsStaffId: auth.session.employeeId } }
+        : {}),
     };
 
     const departureWhere: Prisma.DepartureWhereInput = {
       deletedAt: null,
       ...(businessLineFilter ? { businessLine: businessLineFilter } : {}),
+      ...(auth.scope === "ASSIGNED" && auth.session.employeeId
+        ? { opsStaffId: auth.session.employeeId }
+        : {}),
     };
 
     const now = new Date();

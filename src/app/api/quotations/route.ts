@@ -51,15 +51,15 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const bl = searchParams.get("businessLine");
-    const scope = getDataScope(auth.session.role, "quotations");
-
     const where: Prisma.QuotationWhereInput = {
       deletedAt: null,
       ...(bl === "DOMESTIC" || bl === "INBOUND"
         ? { businessLine: bl as BusinessLine }
         : {}),
-      ...(scope === "OWN" && auth.session.employeeId
+      ...(auth.scope === "OWN" && auth.session.employeeId
         ? { salesStaffId: auth.session.employeeId }
+        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
         : {}),
     };
 

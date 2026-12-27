@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 
 interface AppShellProps {
   user: SessionUser;
+  permissionMap?: Record<string, string>;
   children: React.ReactNode;
 }
 
@@ -36,7 +37,7 @@ const BUSINESS_LINES: Array<{ value: BusinessLineFilter; label: string }> = [
   { value: "INBOUND", label: "Inbound" },
 ];
 
-export function AppShell({ user, children }: AppShellProps) {
+export function AppShell({ user, permissionMap, children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
@@ -47,8 +48,13 @@ export function AppShell({ user, children }: AppShellProps) {
   const [loggingOut, setLoggingOut] = React.useState(false);
 
   const visibleNavItems = React.useMemo(
-    () => SIDEBAR_NAV_ITEMS.filter((item) => hasPermission(user.role, item.module, "view")),
-    [user.role]
+    () =>
+      SIDEBAR_NAV_ITEMS.filter((item) =>
+        permissionMap
+          ? Boolean(permissionMap[`${item.module}:view`])
+          : hasPermission(user.role, item.module, "view")
+      ),
+    [user.role, permissionMap]
   );
 
   async function handleLogout() {

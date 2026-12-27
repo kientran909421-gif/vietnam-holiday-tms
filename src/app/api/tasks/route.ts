@@ -36,6 +36,12 @@ export async function GET() {
         orderBy: { employeeCode: "asc" },
       }),
       prisma.operationTask.findMany({
+        where:
+          auth.scope === "OWN" && auth.session.employeeId
+            ? { assignedToId: auth.session.employeeId }
+            : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+            ? { assignedToId: { in: auth.departmentEmployeeIds } }
+            : {},
         include: {
           assignedTo: { select: { id: true, fullName: true } },
           departure: { select: { id: true, code: true } },

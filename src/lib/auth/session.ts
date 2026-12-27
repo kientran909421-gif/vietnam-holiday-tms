@@ -1,8 +1,14 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import type { RoleCode } from "@prisma/client";
-import { hasPermission, type ActionKey, type ModuleKey } from "./rbac";
+import type { DataScope, RoleCode } from "@prisma/client";
+import type { ActionKey, ModuleKey } from "./rbac";
+import {
+  checkLivePermission,
+  getDepartmentEmployeeIds,
+  getLiveUserAuth,
+} from "./permissions-db";
+import { recordAuditLog } from "@/lib/audit";
 
 export const SESSION_COOKIE_NAME = "vh_tms_session";
 
@@ -13,6 +19,14 @@ export interface SessionUser {
   role: RoleCode;
   employeeId?: string;
   departmentId?: string;
+  guideId?: string;
+}
+
+export interface AuthorizedApiContext {
+  session: SessionUser;
+  scope: DataScope;
+  departmentEmployeeIds: string[];
+  permissionMap: Record<string, DataScope>;
 }
 
 function getSecretKey(): Uint8Array {
@@ -40,6 +54,7 @@ export async function verifySessionToken(token: string): Promise<SessionUser | n
       role: payload.role as RoleCode,
       employeeId: payload.employeeId ? String(payload.employeeId) : undefined,
       departmentId: payload.departmentId ? String(payload.departmentId) : undefined,
+      guideId: payload.guideId ? String(payload.guideId) : undefined,
     };
   } catch {
     return null;
@@ -70,12 +85,18 @@ export async function clearSessionCookie(): Promise<void> {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
+/**
+ * Authoritative Backend RBAC + Live DB Account Status + DataScope Guard.
+ * Logs every 403 ACCESS_DENIED attempt to immutable audit_logs.
+ */
 export async function requireApiPermission(
   module: ModuleKey,
   action: ActionKey
-): Promise<{ session: SessionUser; error?: never } | { session?: never; error: NextResponse }> {
-  const session = await getSession();
-  if (!session) {
+): Promise<
+  (AuthorizedApiContext & { error?: never }) | { session?: never; error: NextResponse }
+> {
+  const tokenSession = await getSession();
+  if (!tokenSession) {
     return {
       error: NextResponse.json(
         { error: "Chưa đăng nhập. Vui lòng đăng nhập lại." },
@@ -83,13 +104,53 @@ export async function requireApiPermission(
       ),
     };
   }
-  if (!hasPermission(session.role, module, action)) {
+
+  const live = await getLiveUserAuth(tokenSession.userId);
+  if (!live || !live.isActive) {
+    await clearSessionCookie();
     return {
       error: NextResponse.json(
-        { error: "Bạn không có quyền thực hiện thao tác này." },
+        { error: "Tài khoản đã bị vô hiệu hóa hoặc không tồn tại." },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const scope = checkLivePermission(live, module, action);
+  if (!scope) {
+    await recordAuditLog({
+      actorUserId: live.userId,
+      entityType: "Security",
+      entityId: `${module}:${action}`,
+      action: "ACCESS_DENIED",
+      newValues: { role: live.role, module, attemptedAction: action },
+    });
+
+    return {
+      error: NextResponse.json(
+        {
+          error: `Từ chối truy cập (403): Vai trò ${live.role} không có quyền '${action}' trên phân hệ '${module}'.`,
+        },
         { status: 403 }
       ),
     };
   }
-  return { session };
+
+  const departmentEmployeeIds =
+    scope === "DEPARTMENT" ? await getDepartmentEmployeeIds(live.departmentId) : [];
+
+  return {
+    session: {
+      userId: live.userId,
+      email: live.email,
+      fullName: live.fullName,
+      role: live.role,
+      employeeId: live.employeeId,
+      departmentId: live.departmentId,
+      guideId: live.guideId,
+    },
+    scope,
+    departmentEmployeeIds,
+    permissionMap: live.permissionMap,
+  };
 }

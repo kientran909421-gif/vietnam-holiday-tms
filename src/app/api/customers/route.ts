@@ -32,13 +32,19 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const type = searchParams.get("type");
     const q = searchParams.get("q")?.trim();
-    const scope = getDataScope(auth.session.role, "crm");
-
     const where: Prisma.CustomerWhereInput = {
       deletedAt: null,
       ...(type && type !== "ALL" ? { customerType: type as CustomerType } : {}),
-      ...(scope === "OWN" && auth.session.employeeId
+      ...(auth.scope === "OWN" && auth.session.employeeId
         ? { assignedSalesId: auth.session.employeeId }
+        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+        ? { assignedSalesId: { in: auth.departmentEmployeeIds } }
+        : auth.scope === "ASSIGNED" && auth.session.employeeId
+        ? {
+            bookings: {
+              some: { departure: { opsStaffId: auth.session.employeeId } },
+            },
+          }
         : {}),
       ...(q
         ? {
