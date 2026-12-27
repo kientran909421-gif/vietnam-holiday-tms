@@ -3,12 +3,135 @@ import { z } from "zod";
 import { BookingStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { canViewCostAndProfit } from "@/lib/auth/rbac";
 import { recordAuditLog } from "@/lib/audit";
 
 const patchBookingSchema = z.object({
   status: z.nativeEnum(BookingStatus),
   reason: z.string().min(2, "Vui lòng nhập lý do cập nhật trạng thái"),
 });
+
+export async function GET(
+  _request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireApiPermission("bookings", "view");
+  if (auth.error) return auth.error;
+
+  try {
+    const { id } = await context.params;
+    const booking = await prisma.booking.findUnique({
+      where: { id },
+      include: {
+        tour: {
+          include: {
+            tourType: true,
+            versions: {
+              where: { isActive: true },
+              include: { itineraryDays: { orderBy: { dayNumber: "asc" } } },
+              take: 1,
+            },
+          },
+        },
+        quotation: {
+          select: {
+            id: true,
+            code: true,
+            title: true,
+            status: true,
+            currencyCode: true,
+            exchangeRate: true,
+          },
+        },
+        customer: true,
+        travelAgent: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
+        salesStaff: { select: { id: true, fullName: true, phone: true } },
+        passengers: { include: { passenger: true } },
+        roomAllocations: true,
+        statusHistory: {
+          include: { changedBy: { select: { email: true } } },
+          orderBy: { createdAt: "desc" },
+        },
+        payments: { orderBy: { paymentDate: "desc" } },
+        refunds: { orderBy: { createdAt: "desc" } },
+        receivable: true,
+        departure: {
+          include: {
+            operationSheet: true,
+            guideAssignments: {
+              where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
+              include: { guide: { include: { languages: true } } },
+            },
+            vehicleAssignments: {
+              where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
+              include: { vehicle: true },
+            },
+            serviceOrders: {
+              include: { supplier: { select: { name: true, supplierType: true } } },
+            },
+            expenses: { orderBy: { incurredDate: "desc" } },
+            operationTasks: { orderBy: { dueDate: "asc" } },
+          },
+        },
+      },
+    });
+
+    if (!booking || booking.deletedAt) {
+      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
+    }
+
+    // Enforce Row-Level Data Scope
+    if (
+      auth.scope === "OWN" &&
+      auth.session.employeeId &&
+      booking.salesStaffId !== auth.session.employeeId
+    ) {
+      return NextResponse.json(
+        { error: "Bạn không có quyền xem Booking của nhân viên khác." },
+        { status: 403 }
+      );
+    }
+
+    const showProfit = canViewCostAndProfit(auth.session.role);
+    const expenses = booking.departure?.expenses ?? [];
+    const plannedCostVnd = showProfit
+      ? expenses
+          .filter((e) => e.expenseStage === "PLANNED")
+          .reduce((s, e) => s + Number(e.vndAmount), 0)
+      : null;
+    const actualCostVnd = showProfit
+      ? expenses
+          .filter((e) => e.expenseStage === "ACTUAL")
+          .reduce((s, e) => s + Number(e.vndAmount), 0)
+      : null;
+
+    return NextResponse.json({
+      booking: {
+        ...booking,
+        departure: booking.departure
+          ? {
+              ...booking.departure,
+              expenses: showProfit ? booking.departure.expenses : [],
+            }
+          : null,
+      },
+      financialSummary: {
+        canViewProfit: showProfit,
+        revenueVnd: Number(booking.totalAmountVnd),
+        plannedCostVnd,
+        actualCostVnd,
+        estimatedProfitVnd:
+          plannedCostVnd !== null ? Number(booking.totalAmountVnd) - plannedCostVnd : null,
+        actualProfitVnd:
+          actualCostVnd !== null ? Number(booking.totalAmountVnd) - actualCostVnd : null,
+      },
+      permissions: auth.permissionMap,
+    });
+  } catch (error) {
+    console.error("[GET /api/bookings/:id]", error);
+    return NextResponse.json({ error: "Không thể tải chi tiết Booking." }, { status: 500 });
+  }
+}
 
 export async function PATCH(
   request: Request,

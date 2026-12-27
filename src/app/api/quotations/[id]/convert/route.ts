@@ -5,8 +5,13 @@ import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
 /**
- * Rule #16 & #17: Convert a confirmed Quotation into Booking + Departure + OperationSheet + AR
- * inside a single ACID database transaction.
+ * Zero-Re-Entry Pipeline Convert (Rule #16, #17, #19):
+ * Quotation -> ACID Transaction creating:
+ * 1. Departure + OperationSheet
+ * 2. Booking + BookingStatusHistory
+ * 3. CustomerReceivable (AR)
+ * 4. Planned Expenses copied automatically from QuotationItems
+ * 5. Pre-Tour / In-Tour / Post-Tour OperationTask checklist
  */
 export async function POST(
   _request: Request,
@@ -24,7 +29,7 @@ export async function POST(
         versions: {
           orderBy: { versionNumber: "desc" },
           take: 1,
-          include: { paxTiers: true },
+          include: { paxTiers: true, items: true },
         },
       },
     });
@@ -54,6 +59,7 @@ export async function POST(
     const totalVnd = Number(latestVersion?.totalSellVnd ?? 0);
     const depDate = quotation.departureDate ?? new Date(Date.now() + 7 * 86400000);
     const retDate = quotation.returnDate ?? new Date(depDate.getTime() + 2 * 86400000);
+    const preTourDue = new Date(depDate.getTime() - 2 * 86400000);
 
     const result = await prisma.$transaction(async (tx) => {
       // 1. Create Departure & Operation Sheet automatically
@@ -69,7 +75,7 @@ export async function POST(
           status: "CONFIRMED",
           operationSheet: {
             create: {
-              generalNotes: `Khởi tạo tự động từ Báo giá ${quotation.code}`,
+              generalNotes: `Khởi tạo tự động từ Báo giá ${quotation.code} (${quotation.businessLine})`,
             },
           },
         },
@@ -105,7 +111,7 @@ export async function POST(
               fromStatus: "QUOTATION_SENT",
               toStatus: "CONFIRMED",
               changedById: auth.session.userId,
-              reason: `Chuyển đổi từ báo giá ${quotation.code}`,
+              reason: `Chuyển đổi tự động từ báo giá ${quotation.code}`,
             },
           },
         },
@@ -127,13 +133,79 @@ export async function POST(
         },
       });
 
-      // 4. Mark Quotation CONFIRMED
+      // 4. Zero-Re-Entry: Copy QuotationItems -> Planned Expenses for Ops & Finance
+      const quoteItems = latestVersion?.items ?? [];
+      for (const item of quoteItems) {
+        await tx.expense.create({
+          data: {
+            voucherNo: generateCode("DT"),
+            departureId: departure.id,
+            supplierId: item.supplierId,
+            category: item.category,
+            expenseStage: "PLANNED",
+            currencyCode: item.currencyCode,
+            originalAmount: Number(item.totalCostVnd) / Number(item.exchangeRate || 1),
+            exchangeRate: item.exchangeRate,
+            vndAmount: item.totalCostVnd,
+            incurredDate: depDate,
+            notes: `[Dự toán từ ${quotation.code}] ${item.description}`,
+          },
+        });
+      }
+
+      // 5. Auto-generate Operations Checklist Tasks (Domestic & Inbound aware)
+      const defaultTasks = [
+        {
+          phase: "PRE_TOUR" as const,
+          title:
+            quotation.businessLine === "INBOUND"
+              ? "Xác nhận danh sách hộ chiếu, visa, chuyến bay & Rooming List"
+              : "Xác nhận danh sách hành khách, bảo hiểm du lịch & điểm đón",
+          priority: "HIGH" as const,
+          dueDate: preTourDue,
+        },
+        {
+          phase: "PRE_TOUR" as const,
+          title:
+            quotation.businessLine === "INBOUND"
+              ? "Phân công HDV đúng ngôn ngữ thị trường & Phương tiện đủ chỗ"
+              : "Phân công Hướng dẫn viên & Phương tiện đủ sức chứa",
+          priority: "URGENT" as const,
+          dueDate: preTourDue,
+        },
+        {
+          phase: "PRE_TOUR" as const,
+          title: "Xác nhận khách sạn, nhà hàng, vé tham quan & kiểm tra thanh toán cọc",
+          priority: "HIGH" as const,
+          dueDate: preTourDue,
+        },
+        {
+          phase: "POST_TOUR" as const,
+          title: "Nhập chi phí thực tế, hoàn ứng HDV & chốt sổ quyết toán tour",
+          priority: "MEDIUM" as const,
+          dueDate: new Date(retDate.getTime() + 2 * 86400000),
+        },
+      ];
+
+      await tx.operationTask.createMany({
+        data: defaultTasks.map((t) => ({
+          departureId: departure.id,
+          bookingId: booking.id,
+          phase: t.phase,
+          title: t.title,
+          priority: t.priority,
+          dueDate: t.dueDate,
+          status: "TODO",
+        })),
+      });
+
+      // 6. Mark Quotation CONFIRMED
       await tx.quotation.update({
         where: { id: quotation.id },
         data: { status: "CONFIRMED" },
       });
 
-      return { booking, departure };
+      return { booking, departure, plannedExpensesCount: quoteItems.length };
     });
 
     await recordAuditLog({
@@ -145,6 +217,7 @@ export async function POST(
         quotationCode: quotation.code,
         bookingCode: result.booking.code,
         departureCode: result.departure.code,
+        plannedExpensesCount: result.plannedExpensesCount,
       },
     });
 

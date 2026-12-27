@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Building2, Plus, UserPlus, Users } from "lucide-react";
+import { Building2, FileSpreadsheet, Plus, UserPlus, Users } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
@@ -248,6 +249,22 @@ export function CrmWorkspace() {
       header: "Booking",
       cell: ({ row }) => <Badge variant="outline">{row.original._count.bookings}</Badge>,
     },
+    {
+      id: "quote",
+      header: "",
+      cell: ({ row }) => (
+        <Link
+          href={`/quotations?customerId=${row.original.id}&businessLine=${
+            row.original.customerType === "INBOUND" ? "INBOUND" : "DOMESTIC"
+          }`}
+        >
+          <Button variant="ghost" size="sm">
+            <FileSpreadsheet className="h-3.5 w-3.5 text-accent" />
+            Lập Báo giá
+          </Button>
+        </Link>
+      ),
+    },
   ];
 
   const agentColumns: ColumnDef<AgentRow>[] = [
@@ -301,6 +318,18 @@ export function CrmWorkspace() {
         <span className="text-xs">
           {row.original._count.quotations} BG / {row.original._count.bookings} BK
         </span>
+      ),
+    },
+    {
+      id: "quote",
+      header: "",
+      cell: ({ row }) => (
+        <Link href={`/quotations?travelAgentId=${row.original.id}&businessLine=INBOUND`}>
+          <Button variant="ghost" size="sm">
+            <FileSpreadsheet className="h-3.5 w-3.5 text-accent" />
+            Lập Báo giá
+          </Button>
+        </Link>
       ),
     },
   ];

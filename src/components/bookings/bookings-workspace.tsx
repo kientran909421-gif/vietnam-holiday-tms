@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
@@ -164,7 +165,18 @@ export function BookingsWorkspace() {
   }
 
   const columns: ColumnDef<BookingRow>[] = [
-    { accessorKey: "code", header: "Mã BK" },
+    {
+      accessorKey: "code",
+      header: "Mã BK",
+      cell: ({ row }) => (
+        <Link
+          href={`/bookings/${row.original.id}`}
+          className="font-semibold text-accent underline-offset-4 hover:underline"
+        >
+          {row.original.code}
+        </Link>
+      ),
+    },
     {
       id: "tour",
       header: "Tour & Chuyến đi",

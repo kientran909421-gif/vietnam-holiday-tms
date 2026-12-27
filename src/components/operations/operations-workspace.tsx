@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { Bus, CheckCircle2, FileText, Printer, UserCheck, AlertTriangle } from "lucide-react";
+import Link from "next/link";
+import { Bus, CheckCircle2, FileText, Play, Printer, UserCheck, AlertTriangle } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -147,6 +148,20 @@ export function OperationsWorkspace() {
     }
   }
 
+  async function handleAdvanceStatus(departureId: string, status: "OPERATING" | "COMPLETED") {
+    const res = await fetch(`/api/operations/departures/${departureId}/status`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      alert(json.error || "Không thể chuyển trạng thái đoàn");
+      return;
+    }
+    fetchData();
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -252,6 +267,26 @@ export function OperationsWorkspace() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {!dep.isLocked && dep.status === "CONFIRMED" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleAdvanceStatus(dep.id, "OPERATING")}
+                      >
+                        <Play className="h-3.5 w-3.5 text-success" />
+                        Bắt đầu chạy
+                      </Button>
+                    )}
+                    {!dep.isLocked && dep.status === "OPERATING" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleAdvanceStatus(dep.id, "COMPLETED")}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                        Kết thúc tour
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -395,8 +430,13 @@ export function OperationsWorkspace() {
                 {opSheetDep.bookings.map((b) => (
                   <div key={b.id} className="flex justify-between p-2.5">
                     <span>
-                      <strong>{b.code}</strong> —{" "}
-                      {b.travelAgent?.companyName || b.customer?.fullName || "Khách lẻ"}
+                      <Link
+                        href={`/bookings/${b.id}`}
+                        className="font-semibold text-accent hover:underline"
+                      >
+                        {b.code}
+                      </Link>{" "}
+                      — {b.travelAgent?.companyName || b.customer?.fullName || "Khách lẻ"}
                     </span>
                     <span>
                       {b.totalPax} pax • {b.status}

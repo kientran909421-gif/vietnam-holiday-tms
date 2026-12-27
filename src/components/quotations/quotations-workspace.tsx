@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowRightCircle, Plus, Printer, Trash2 } from "lucide-react";
+import { ArrowRightCircle, CheckCircle2, Plus, Printer, Trash2 } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
@@ -73,6 +75,7 @@ const DEFAULT_RATES: Record<string, number> = {
 
 export function QuotationsWorkspace() {
   const { businessLine } = useBusinessLine();
+  const searchParams = useSearchParams();
   const [quotations, setQuotations] = React.useState<QuotationRow[]>([]);
   const [tours, setTours] = React.useState<LookupTour[]>([]);
   const [customers, setCustomers] = React.useState<LookupCustomer[]>([]);
@@ -188,6 +191,40 @@ export function QuotationsWorkspace() {
   React.useEffect(() => {
     fetchQuotations();
   }, [fetchQuotations]);
+
+  // Zero-re-entry handoff from CRM: pre-fill customer or travel agent automatically
+  React.useEffect(() => {
+    const qCustomerId = searchParams.get("customerId");
+    const qAgentId = searchParams.get("travelAgentId");
+    const qBl = searchParams.get("businessLine");
+    if (qCustomerId || qAgentId) {
+      const bl = qBl === "INBOUND" ? "INBOUND" : "DOMESTIC";
+      const cur = bl === "INBOUND" ? "USD" : "VND";
+      setForm((prev) => ({
+        ...prev,
+        businessLine: bl,
+        currencyCode: cur,
+        exchangeRate: DEFAULT_RATES[cur],
+        customerId: qCustomerId || "",
+        travelAgentId: qAgentId || "",
+      }));
+      setModalOpen(true);
+    }
+  }, [searchParams]);
+
+  async function handleApproveAction(id: string, action: "SUBMIT" | "APPROVE" | "SEND") {
+    const res = await fetch(`/api/quotations/${id}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      alert(json.error || "Không thể cập nhật trạng thái báo giá");
+      return;
+    }
+    fetchQuotations();
+  }
 
   async function handleCreateQuotation(e: React.FormEvent) {
     e.preventDefault();
@@ -307,8 +344,23 @@ export function QuotationsWorkspace() {
             <Printer className="h-3.5 w-3.5" />
             PDF
           </Button>
+          {row.original.status === "DRAFT" && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleApproveAction(row.original.id, "APPROVE")}
+              title="Duyệt báo giá (Sales Mgr / Director)"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+              Duyệt
+            </Button>
+          )}
           {row.original.booking ? (
-            <Badge variant="outline">{row.original.booking.code}</Badge>
+            <Link href={`/bookings/${row.original.booking.id}`}>
+              <Badge variant="outline" className="cursor-pointer hover:bg-muted">
+                {row.original.booking.code}
+              </Badge>
+            </Link>
           ) : (
             <Button
               variant="accent"

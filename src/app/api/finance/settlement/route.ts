@@ -8,6 +8,11 @@ const settleSchema = z.object({
   departureId: z.string().uuid(),
 });
 
+/**
+ * Settlement Lock (Accountant / Director / Super Admin):
+ * Locks the Departure (isLocked = true, status = SETTLED) and automatically
+ * completes all active Bookings in that Departure in a single ACID transaction.
+ */
 export async function POST(request: Request) {
   const auth = await requireApiPermission("finance", "approve");
   if (auth.error) return auth.error;
@@ -19,13 +24,26 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Thiếu departureId." }, { status: 400 });
     }
 
-    const dep = await prisma.departure.update({
-      where: { id: parsed.data.departureId },
-      data: {
-        status: "SETTLED",
-        isLocked: true,
-        lockedAt: new Date(),
-      },
+    const dep = await prisma.$transaction(async (tx) => {
+      const updated = await tx.departure.update({
+        where: { id: parsed.data.departureId },
+        data: {
+          status: "SETTLED",
+          isLocked: true,
+          lockedAt: new Date(),
+        },
+      });
+
+      await tx.booking.updateMany({
+        where: {
+          departureId: parsed.data.departureId,
+          deletedAt: null,
+          status: { notIn: ["CANCELLED", "REFUNDED"] },
+        },
+        data: { status: "COMPLETED" },
+      });
+
+      return updated;
     });
 
     await recordAuditLog({
