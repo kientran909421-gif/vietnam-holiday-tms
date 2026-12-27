@@ -1,22 +1,40 @@
 import { NextResponse } from "next/server";
-import { BusinessLine } from "@prisma/client";
+import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 
+function sanitizeCsvCell(value: string): string {
+  const escaped = value.replace(/"/g, '""');
+  const safe = /^[=+\-@]/.test(escaped) ? `'${escaped}` : escaped;
+  return `"${safe}"`;
+}
+
 export async function GET(request: Request) {
-  const auth = await requireApiPermission("reports", "view");
+  const { searchParams } = new URL(request.url);
+  const format = searchParams.get("format");
+
+  // P1-3: Require reports:export for CSV download, reports:view otherwise
+  const auth = await requireApiPermission("reports", format === "csv" ? "export" : "view");
   if (auth.error) return auth.error;
 
   try {
-    const { searchParams } = new URL(request.url);
     const bl = searchParams.get("businessLine");
-    const format = searchParams.get("format");
     const blFilter =
       bl === "DOMESTIC" || bl === "INBOUND" ? (bl as BusinessLine) : undefined;
 
+    const bookingScopeWhere: Prisma.BookingWhereInput = {
+      deletedAt: null,
+      ...(blFilter ? { businessLine: blFilter } : {}),
+      ...(auth.scope === "OWN" && auth.session.employeeId
+        ? { salesStaffId: auth.session.employeeId }
+        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
+        : {}),
+    };
+
     const [bookings, expenses, quotations] = await Promise.all([
       prisma.booking.findMany({
-        where: { deletedAt: null, ...(blFilter ? { businessLine: blFilter } : {}) },
+        where: bookingScopeWhere,
         include: {
           tour: { select: { code: true, name: true } },
           salesStaff: { select: { fullName: true } },
@@ -31,7 +49,15 @@ export async function GET(request: Request) {
         },
       }),
       prisma.quotation.findMany({
-        where: { deletedAt: null, ...(blFilter ? { businessLine: blFilter } : {}) },
+        where: {
+          deletedAt: null,
+          ...(blFilter ? { businessLine: blFilter } : {}),
+          ...(auth.scope === "OWN" && auth.session.employeeId
+            ? { salesStaffId: auth.session.employeeId }
+            : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
+            ? { salesStaffId: { in: auth.departmentEmployeeIds } }
+            : {}),
+        },
         select: { status: true },
       }),
     ]);
@@ -112,7 +138,7 @@ export async function GET(request: Request) {
           [
             b.code,
             b.businessLine,
-            `"${b.tour.name.replace(/"/g, '""')}"`,
+            sanitizeCsvCell(b.tour.name),
             b.departureDate.toISOString().slice(0, 10),
             b.totalPax,
             b.totalAmountVnd,

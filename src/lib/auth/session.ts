@@ -30,9 +30,18 @@ export interface AuthorizedApiContext {
 }
 
 function getSecretKey(): Uint8Array {
-  const secret =
-    process.env.AUTH_SECRET || "vietnam-holiday-dev-only-secret-change-in-production-32chars";
-  return new TextEncoder().encode(secret);
+  const secret = process.env.AUTH_SECRET;
+  if (process.env.NODE_ENV === "production") {
+    if (!secret || secret.length < 32) {
+      throw new Error(
+        "CRITICAL SECURITY ERROR: AUTH_SECRET must be set (>= 32 characters) in production."
+      );
+    }
+    return new TextEncoder().encode(secret);
+  }
+  return new TextEncoder().encode(
+    secret || "vietnam-holiday-dev-only-secret-change-in-production-32chars"
+  );
 }
 
 export async function signSessionToken(payload: SessionUser): Promise<string> {

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { PassengerType, RoomType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { recordAuditLog } from "@/lib/audit";
 
 const addPassengerSchema = z.object({
@@ -41,6 +42,9 @@ export async function POST(
     if (!booking || booking.deletedAt) {
       return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
     }
+
+    const scopeError = assertSalesRecordScope(auth, booking.salesStaffId, "Booking");
+    if (scopeError) return scopeError;
 
     const d = parsed.data;
     const created = await prisma.$transaction(async (tx) => {

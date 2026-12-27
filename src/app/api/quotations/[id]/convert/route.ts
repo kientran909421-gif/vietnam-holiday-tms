@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -36,6 +37,30 @@ export async function POST(
 
     if (!quotation || quotation.deletedAt) {
       return NextResponse.json({ error: "Không tìm thấy báo giá." }, { status: 404 });
+    }
+
+    // P0-1: Enforce Row-Level DataScope
+    const scopeError = assertSalesRecordScope(auth, quotation.salesStaffId, "Báo giá");
+    if (scopeError) return scopeError;
+
+    // P0-4: Block converting DRAFT / REJECTED / EXPIRED quotations
+    if (!["APPROVED", "SENT"].includes(quotation.status)) {
+      return NextResponse.json(
+        {
+          error: `Chỉ được chuyển sang Booking khi báo giá đã được duyệt (APPROVED) hoặc đã gửi khách (SENT). Trạng thái hiện tại: ${quotation.status}.`,
+        },
+        { status: 400 }
+      );
+    }
+    if (quotation.validUntil && quotation.validUntil < new Date()) {
+      await prisma.quotation.update({
+        where: { id: quotation.id },
+        data: { status: "EXPIRED" },
+      });
+      return NextResponse.json(
+        { error: "Báo giá đã hết hạn hiệu lực (validUntil). Vui lòng tạo phiên bản mới trước khi chốt Booking." },
+        { status: 400 }
+      );
     }
     if (quotation.booking) {
       return NextResponse.json(

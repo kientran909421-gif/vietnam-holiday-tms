@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -47,6 +48,10 @@ export async function POST(request: Request) {
     if (!departure || departure.deletedAt) {
       return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
     }
+
+    // P0-1 & P0-2: Block GUIDE and enforce OPS_STAFF ASSIGNED scope
+    const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
+    if (scopeError) return scopeError;
     if (departure.isLocked) {
       return NextResponse.json(
         { error: "Chuyến tour đã chốt sổ quyết toán, không thể thay đổi điều phối." },
@@ -100,6 +105,17 @@ export async function POST(request: Request) {
             dailyRateVnd: dailyRate,
             totalFeeVnd: totalFee,
             status: "ASSIGNED",
+          },
+        });
+
+        // P0-3: Supersede generic Quotation-copied PLANNED GUIDE expense to prevent double-counting
+        await tx.expense.deleteMany({
+          where: {
+            departureId: departure.id,
+            category: "GUIDE",
+            expenseStage: "PLANNED",
+            guideId: null,
+            serviceOrderId: null,
           },
         });
 
@@ -181,6 +197,17 @@ export async function POST(request: Request) {
           endDate: departure.returnDate,
           plannedCostVnd: plannedCost,
           status: "ASSIGNED",
+        },
+      });
+
+      // P0-3: Supersede generic Quotation-copied PLANNED TRANSPORT expense to prevent double-counting
+      await tx.expense.deleteMany({
+        where: {
+          departureId: departure.id,
+          category: "TRANSPORT",
+          expenseStage: "PLANNED",
+          supplierId: null,
+          serviceOrderId: null,
         },
       });
 

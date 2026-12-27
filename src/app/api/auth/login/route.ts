@@ -4,11 +4,7 @@ import bcrypt from "bcryptjs";
 import { prisma, isDatabaseConfigured } from "@/lib/prisma";
 import { setSessionCookie } from "@/lib/auth/session";
 import { recordAuditLog } from "@/lib/audit";
-import {
-  checkLoginRateLimit,
-  clearFailedLogin,
-  recordFailedLogin,
-} from "@/lib/auth/rate-limit";
+import { checkLoginRateLimit } from "@/lib/auth/rate-limit";
 
 const loginSchema = z.object({
   email: z.string().email("Email không hợp lệ"),
@@ -39,8 +35,7 @@ export async function POST(request: Request) {
     }
 
     const email = parsed.data.email.trim().toLowerCase();
-    const rateKey = `${ip}:${email}`;
-    const rateCheck = checkLoginRateLimit(rateKey);
+    const rateCheck = await checkLoginRateLimit(email, ip);
     if (!rateCheck.allowed) {
       await recordAuditLog({
         entityType: "Security",
@@ -66,7 +61,6 @@ export async function POST(request: Request) {
     });
 
     if (!user || !user.isActive) {
-      recordFailedLogin(rateKey);
       await recordAuditLog({
         actorUserId: user?.id,
         entityType: "User",
@@ -83,7 +77,6 @@ export async function POST(request: Request) {
 
     const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
     if (!valid) {
-      recordFailedLogin(rateKey);
       await recordAuditLog({
         actorUserId: user.id,
         entityType: "User",
@@ -97,8 +90,6 @@ export async function POST(request: Request) {
         { status: 401 }
       );
     }
-
-    clearFailedLogin(rateKey);
 
     await prisma.user.update({
       where: { id: user.id },

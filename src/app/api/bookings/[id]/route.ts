@@ -4,6 +4,8 @@ import { BookingStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
+import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
+import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
 const patchBookingSchema = z.object({
@@ -156,56 +158,68 @@ export async function PATCH(
       return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
     }
 
-    // Rule #13: Cancelling a paid booking requires refund handling
-    if (
-      parsed.data.status === "CANCELLED" &&
-      Number(existing.paidAmountOriginal) > 0
-    ) {
-      await prisma.$transaction(async (tx) => {
-        await tx.booking.update({
-          where: { id },
-          data: { status: "CANCELLED" },
-        });
-        await tx.bookingStatusHistory.create({
-          data: {
-            bookingId: id,
-            fromStatus: existing.status,
-            toStatus: "CANCELLED",
-            changedById: auth.session.userId,
-            reason: parsed.data.reason,
-          },
-        });
-        await tx.refund.create({
-          data: {
-            refundNo: `RF-${existing.code}`,
-            bookingId: id,
-            currencyCode: existing.currencyCode,
-            originalAmount: existing.paidAmountOriginal,
-            exchangeRate: existing.exchangeRate,
-            vndAmount:
-              Number(existing.paidAmountOriginal) * Number(existing.exchangeRate),
-            reason: `Tự động khởi tạo yêu cầu hoàn tiền khi hủy booking: ${parsed.data.reason}`,
-            status: "PENDING",
-          },
-        });
+    // P0-1: Enforce Row-Level DataScope on PATCH
+    const scopeError = assertSalesRecordScope(auth, existing.salesStaffId, "Booking");
+    if (scopeError) return scopeError;
+
+    const isCancelling =
+      parsed.data.status === "CANCELLED" && existing.status !== "CANCELLED";
+
+    // Rule #13 & P1-4: Cancelling releases departure seats, closes AR, and creates Refund if paid
+    await prisma.$transaction(async (tx) => {
+      await tx.booking.update({
+        where: { id },
+        data: { status: parsed.data.status },
       });
-    } else {
-      await prisma.$transaction(async (tx) => {
-        await tx.booking.update({
-          where: { id },
-          data: { status: parsed.data.status },
-        });
-        await tx.bookingStatusHistory.create({
+
+      await tx.bookingStatusHistory.create({
+        data: {
+          bookingId: id,
+          fromStatus: existing.status,
+          toStatus: parsed.data.status,
+          changedById: auth.session.userId,
+          reason: parsed.data.reason,
+        },
+      });
+
+      if (isCancelling) {
+        if (existing.departureId) {
+          const dep = await tx.departure.findUnique({ where: { id: existing.departureId } });
+          if (dep) {
+            await tx.departure.update({
+              where: { id: dep.id },
+              data: { bookedPax: Math.max(0, dep.bookedPax - existing.totalPax) },
+            });
+          }
+        }
+
+        await tx.customerReceivable.updateMany({
+          where: { bookingId: id },
           data: {
-            bookingId: id,
-            fromStatus: existing.status,
-            toStatus: parsed.data.status,
-            changedById: auth.session.userId,
-            reason: parsed.data.reason,
+            outstandingOriginal: 0,
+            outstandingVnd: 0,
+            status: "PAID",
           },
         });
-      });
-    }
+
+        if (Number(existing.paidAmountOriginal) > 0) {
+          await tx.refund.create({
+            data: {
+              refundNo: generateCode("RF"),
+              bookingId: id,
+              currencyCode: existing.currencyCode,
+              originalAmount: existing.paidAmountOriginal,
+              exchangeRate: existing.exchangeRate,
+              vndAmount: Number(
+                (Number(existing.paidAmountOriginal) * Number(existing.exchangeRate)).toFixed(2)
+              ),
+              reason: `Yêu cầu hoàn tiền khi hủy booking ${existing.code}: ${parsed.data.reason}`,
+              status: "PENDING",
+            },
+          });
+        }
+      }
+    });
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
@@ -240,6 +254,10 @@ export async function DELETE(
     if (!existing) {
       return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
     }
+
+    // P0-1: Enforce Row-Level DataScope on DELETE
+    const scopeError = assertSalesRecordScope(auth, existing.salesStaffId, "Booking");
+    if (scopeError) return scopeError;
 
     // Rule #12: Paid bookings CANNOT be deleted
     if (Number(existing.paidAmountOriginal) > 0 || existing._count.payments > 0) {

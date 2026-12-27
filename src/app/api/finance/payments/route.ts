@@ -20,10 +20,11 @@ const createPaymentSchema = z.object({
 });
 
 /**
- * ACID Transaction for Payment recording:
- * - Freezes exchange rate at payment time (Rule #11)
- * - Computes FX realized gain/loss against booking exchange rate
- * - Updates Booking paidAmount, balanceDue, status + CustomerReceivable
+ * ACID Transaction for Payment recording (Fixes P1-5 & P1-7):
+ * - Row-level FOR UPDATE lock inside transaction prevents Lost Update race conditions
+ * - Enforces currency match with Booking & blocks Cancelled/Refunded bookings
+ * - Prevents overpayment beyond remaining balance
+ * - Preserves OPERATING / COMPLETED status when final payment arrives mid/post-tour
  */
 export async function POST(request: Request) {
   const auth = await requireApiPermission("finance", "create");
@@ -40,16 +41,38 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
-    const booking = await prisma.booking.findUnique({ where: { id: d.bookingId } });
-    if (!booking || booking.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy Booking." }, { status: 404 });
-    }
 
-    const vndAmount = Number((d.originalAmount * d.exchangeRate).toFixed(2));
-    const bookingRateVnd = Number((d.originalAmount * Number(booking.exchangeRate)).toFixed(2));
-    const fxGainLossVnd = Number((vndAmount - bookingRateVnd).toFixed(2));
+    const { payment, vndAmount, fxGainLossVnd } = await prisma.$transaction(async (tx) => {
+      // Lock the booking row inside transaction to prevent concurrent Lost Update
+      await tx.$executeRaw`SELECT id FROM bookings WHERE id = ${d.bookingId}::uuid FOR UPDATE`;
 
-    const payment = await prisma.$transaction(async (tx) => {
+      const booking = await tx.booking.findUnique({ where: { id: d.bookingId } });
+      if (!booking || booking.deletedAt) {
+        throw new Error("NOT_FOUND:Không tìm thấy Booking.");
+      }
+      if (booking.status === "CANCELLED" || booking.status === "REFUNDED") {
+        throw new Error("BAD_REQUEST:Không thể ghi nhận thu tiền trên Booking đã hủy hoặc đã hoàn tiền.");
+      }
+      if (d.currencyCode.toUpperCase() !== booking.currencyCode.toUpperCase()) {
+        throw new Error(
+          `BAD_REQUEST:Đồng tiền phiếu thu (${d.currencyCode}) phải khớp với đồng tiền của Booking (${booking.currencyCode}) để tránh sai lệch công nợ nguyên tệ.`
+        );
+      }
+
+      const currentPaid = Number(booking.paidAmountOriginal);
+      const totalAmount = Number(booking.totalAmountOriginal);
+      const newPaid = Number((currentPaid + d.originalAmount).toFixed(2));
+
+      if (newPaid > totalAmount + 0.01) {
+        throw new Error(
+          `BAD_REQUEST:Số tiền thu vượt quá công nợ còn lại (${(totalAmount - currentPaid).toFixed(2)} ${booking.currencyCode}).`
+        );
+      }
+
+      const computedVnd = Number((d.originalAmount * d.exchangeRate).toFixed(2));
+      const bookingRateVnd = Number((d.originalAmount * Number(booking.exchangeRate)).toFixed(2));
+      const computedFx = Number((computedVnd - bookingRateVnd).toFixed(2));
+
       const created = await tx.payment.create({
         data: {
           receiptNo: generateCode("PT"),
@@ -58,12 +81,12 @@ export async function POST(request: Request) {
           travelAgentId: booking.travelAgentId,
           paymentType: d.paymentType,
           paymentMethod: d.paymentMethod,
-          currencyCode: d.currencyCode,
+          currencyCode: d.currencyCode.toUpperCase(),
           originalAmount: d.originalAmount,
           exchangeRate: d.exchangeRate,
-          vndAmount,
+          vndAmount: computedVnd,
           bankFeeOriginal: d.bankFeeOriginal,
-          fxGainLossVnd,
+          fxGainLossVnd: computedFx,
           paymentDate: new Date(d.paymentDate),
           referenceNo: d.referenceNo || null,
           notes: d.notes || null,
@@ -71,9 +94,14 @@ export async function POST(request: Request) {
         },
       });
 
-      const newPaid = Number(booking.paidAmountOriginal) + d.originalAmount;
-      const newBalance = Math.max(0, Number(booking.totalAmountOriginal) - newPaid);
-      const nextStatus = newBalance <= 0.01 ? "FULLY_PAID" : "PARTIALLY_PAID";
+      const newBalance = Math.max(0, Number((totalAmount - newPaid).toFixed(2)));
+      // Preserve OPERATING / COMPLETED status if tour is already running or done
+      const nextStatus =
+        booking.status === "OPERATING" || booking.status === "COMPLETED"
+          ? booking.status
+          : newBalance <= 0.01
+          ? "FULLY_PAID"
+          : "PARTIALLY_PAID";
 
       await tx.booking.update({
         where: { id: booking.id },
@@ -116,7 +144,7 @@ export async function POST(request: Request) {
         },
       });
 
-      return created;
+      return { payment: created, vndAmount: computedVnd, fxGainLossVnd: computedFx };
     });
 
     await recordAuditLog({
@@ -129,6 +157,14 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ payment }, { status: 201 });
   } catch (error) {
+    if (error instanceof Error) {
+      if (error.message.startsWith("NOT_FOUND:")) {
+        return NextResponse.json({ error: error.message.slice(10) }, { status: 404 });
+      }
+      if (error.message.startsWith("BAD_REQUEST:")) {
+        return NextResponse.json({ error: error.message.slice(12) }, { status: 400 });
+      }
+    }
     console.error("[POST /api/finance/payments]", error);
     return NextResponse.json({ error: "Không thể ghi nhận thanh toán." }, { status: 500 });
   }

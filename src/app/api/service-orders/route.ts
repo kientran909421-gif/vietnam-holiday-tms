@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ExpenseCategory, ServiceOrderStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -41,6 +42,13 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
+    const departure = await prisma.departure.findUnique({ where: { id: d.departureId } });
+    if (!departure || departure.deletedAt) {
+      return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
+    }
+    const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
+    if (scopeError) return scopeError;
+
     const plannedCostVnd = Number(
       (d.quantity * d.unitCostOriginal * d.exchangeRate).toFixed(2)
     );
@@ -64,6 +72,17 @@ export async function POST(request: Request) {
             : null,
           status: "REQUESTED",
           notes: d.notes || null,
+        },
+      });
+
+      // P0-3: Supersede generic quotation-budget PLANNED expense for this category to prevent double-counting
+      await tx.expense.deleteMany({
+        where: {
+          departureId: d.departureId,
+          category: d.serviceCategory,
+          expenseStage: "PLANNED",
+          supplierId: null,
+          serviceOrderId: null,
         },
       });
 

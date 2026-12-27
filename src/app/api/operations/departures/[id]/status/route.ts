@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DepartureStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
 import { recordAuditLog } from "@/lib/audit";
 
 const statusSchema = z.object({
@@ -33,6 +34,9 @@ export async function PATCH(
     if (!existing || existing.deletedAt) {
       return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
     }
+
+    const scopeError = assertDepartureOpsScope(auth, existing.opsStaffId);
+    if (scopeError) return scopeError;
     if (existing.isLocked) {
       return NextResponse.json(
         { error: "Chuyến tour đã chốt sổ quyết toán, không thể đổi trạng thái." },

@@ -145,20 +145,52 @@ export async function GET(request: Request) {
       }),
     ]);
 
-    const totalRevenueVnd = bookings.reduce((s, b) => s + Number(b.totalAmountVnd), 0);
-    const totalCollectedVnd = payments.reduce((s, p) => s + Number(p.vndAmount), 0);
-    const plannedCostVnd = showProfit
-      ? expenses
-          .filter((e) => e.expenseStage === "PLANNED")
-          .reduce((s, e) => s + Number(e.vndAmount), 0)
-      : 0;
-    const actualCostVnd = showProfit
-      ? expenses
-          .filter((e) => e.expenseStage === "ACTUAL")
-          .reduce((s, e) => s + Number(e.vndAmount), 0)
-      : 0;
-    const totalArVnd = receivables.reduce((s, r) => s + Number(r.outstandingVnd), 0);
-    const totalApVnd = payables.reduce((s, p) => s + Number(p.outstandingVnd), 0);
+    // P1-8: Compute accurate KPIs via SQL aggregate across ALL records (not truncated by take: 150)
+    const [revAgg, payAgg, plannedAgg, actualAgg, arAgg, apAgg] = await Promise.all([
+      auth.session.role === "GUIDE"
+        ? Promise.resolve({ _sum: { totalAmountVnd: null } })
+        : prisma.booking.aggregate({
+            where: bookingScopeWhere,
+            _sum: { totalAmountVnd: true },
+          }),
+      auth.session.role === "GUIDE"
+        ? Promise.resolve({ _sum: { vndAmount: null } })
+        : prisma.payment.aggregate({
+            where: { status: { not: "VOIDED" }, booking: bookingScopeWhere },
+            _sum: { vndAmount: true },
+          }),
+      !showProfit
+        ? Promise.resolve({ _sum: { vndAmount: null } })
+        : prisma.expense.aggregate({
+            where: { expenseStage: "PLANNED", departure: departureScopeWhere },
+            _sum: { vndAmount: true },
+          }),
+      !showProfit
+        ? Promise.resolve({ _sum: { vndAmount: null } })
+        : prisma.expense.aggregate({
+            where: { expenseStage: "ACTUAL", departure: departureScopeWhere },
+            _sum: { vndAmount: true },
+          }),
+      auth.session.role === "GUIDE"
+        ? Promise.resolve({ _sum: { outstandingVnd: null } })
+        : prisma.customerReceivable.aggregate({
+            where: { booking: bookingScopeWhere, status: { in: ["OPEN", "PARTIAL", "OVERDUE"] } },
+            _sum: { outstandingVnd: true },
+          }),
+      !showProfit
+        ? Promise.resolve({ _sum: { outstandingVnd: null } })
+        : prisma.supplierPayable.aggregate({
+            where: { status: { in: ["OPEN", "PARTIAL", "OVERDUE"] } },
+            _sum: { outstandingVnd: true },
+          }),
+    ]);
+
+    const totalRevenueVnd = Number(revAgg._sum.totalAmountVnd ?? 0);
+    const totalCollectedVnd = Number(payAgg._sum.vndAmount ?? 0);
+    const plannedCostVnd = Number(plannedAgg._sum.vndAmount ?? 0);
+    const actualCostVnd = Number(actualAgg._sum.vndAmount ?? 0);
+    const totalArVnd = Number(arAgg._sum.outstandingVnd ?? 0);
+    const totalApVnd = Number(apAgg._sum.outstandingVnd ?? 0);
 
     const settlements = departures.map((d) => {
       const rev = d.bookings.reduce((s, b) => s + Number(b.totalAmountVnd), 0);

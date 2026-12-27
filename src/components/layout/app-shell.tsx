@@ -45,7 +45,32 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [searchResults, setSearchResults] = React.useState<
+    Array<{ type: string; title: string; subtitle: string; href: string }>
+  >([]);
+  const [searchOpen, setSearchOpen] = React.useState(false);
   const [loggingOut, setLoggingOut] = React.useState(false);
+
+  React.useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        if (res.ok) {
+          const json = await res.json();
+          setSearchResults(json.results ?? []);
+          setSearchOpen(true);
+        }
+      } catch {
+        setSearchResults([]);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const visibleNavItems = React.useMemo(
     () =>
@@ -103,7 +128,7 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
       {/* Desktop Sidebar */}
       <aside
         className={cn(
-          "hidden shrink-0 flex-col border-r border-navy-700/60 bg-navy-800 text-white transition-all duration-200 lg:flex",
+          "hidden shrink-0 flex-col border-r border-navy-700/60 bg-navy-800 text-white transition-all duration-200 print:hidden lg:flex",
           collapsed ? "w-16" : "w-64"
         )}
       >
@@ -199,7 +224,7 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b bg-card/95 px-4 backdrop-blur lg:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b bg-card/95 px-4 backdrop-blur print:hidden lg:px-6">
           <div className="flex flex-1 items-center gap-3">
             <button
               type="button"
@@ -215,10 +240,32 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
               <input
                 type="search"
                 value={searchQuery}
+                onFocus={() => searchResults.length > 0 && setSearchOpen(true)}
+                onBlur={() => setTimeout(() => setSearchOpen(false), 180)}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm nhanh mã booking, tour, khách hàng..."
                 className="h-9 w-full rounded-md border border-input bg-background pl-8 pr-3 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               />
+              {searchOpen && searchResults.length > 0 && (
+                <div className="absolute left-0 right-0 top-10 z-50 max-h-80 overflow-y-auto rounded-md border bg-card p-1 shadow-lg">
+                  {searchResults.map((item, idx) => (
+                    <Link
+                      key={idx}
+                      href={item.href}
+                      onClick={() => {
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                      }}
+                      className="flex items-center justify-between gap-2 rounded px-2.5 py-2 text-xs hover:bg-muted"
+                    >
+                      <span className="truncate font-medium text-foreground">{item.title}</span>
+                      <Badge variant="secondary" className="shrink-0 text-[10px]">
+                        {item.type}
+                      </Badge>
+                    </Link>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
