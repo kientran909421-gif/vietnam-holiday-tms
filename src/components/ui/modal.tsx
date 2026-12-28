@@ -39,6 +39,9 @@ export function Modal({
         onClick={onClose}
       />
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className={cn(
           "print-modal-panel relative z-10 flex max-h-[90vh] w-full flex-col rounded-lg border bg-card shadow-xl",
           size === "md" && "max-w-lg",

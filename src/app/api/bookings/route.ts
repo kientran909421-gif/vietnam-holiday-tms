@@ -53,7 +53,7 @@ export async function GET(request: Request) {
       ],
     };
 
-    const [bookings, tours, customers, agents, departures] = await Promise.all([
+    const [bookings, tours, customers, agents, departures, exchangeRates] = await Promise.all([
       prisma.booking.findMany({
         where,
         include: {
@@ -98,9 +98,21 @@ export async function GET(request: Request) {
         },
         orderBy: { departureDate: "asc" },
       }),
+      prisma.exchangeRate.findMany({
+        distinct: ["fromCurrency"],
+        orderBy: [{ fromCurrency: "asc" }, { effectiveFrom: "desc" }],
+      }),
     ]);
 
-    return NextResponse.json({ bookings, tours, customers, agents, departures });
+    return NextResponse.json({
+      bookings,
+      tours,
+      customers,
+      agents,
+      departures,
+      exchangeRates,
+      permissions: auth.permissionMap,
+    });
   } catch (error) {
     return toErrorResponse("[GET /api/bookings]", error, "Không thể tải danh sách Booking.");
   }

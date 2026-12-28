@@ -5,13 +5,12 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { ApiError, toErrorResponse } from "@/lib/api-error";
 import { parseBody } from "@/lib/validation";
-import { emptyToNull } from "@/lib/record-schemas";
+import { emptyToNull, patchSchemaOf } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
 
 /** The business line and tour type stay fixed: bookings and departures already depend on them. */
-const patchSchema = createTourSchema
-  .omit({ businessLine: true, tourTypeId: true })
-  .partial()
+const patchSchema = patchSchemaOf(createTourSchema
+  .omit({ businessLine: true, tourTypeId: true }))
   .extend({ changeSummary: z.string().trim().optional() });
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {

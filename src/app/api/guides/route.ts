@@ -15,6 +15,7 @@ export async function GET() {
       where: { AND: [{ deletedAt: null }, guideScope(auth)] },
       include: {
         languages: true,
+        user: { select: { email: true } },
         _count: { select: { assignments: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -23,6 +24,7 @@ export async function GET() {
     return NextResponse.json({
       guides: seesRates ? guides : withoutCosts(guides),
       permissions: auth.permissionMap,
+      canLinkLogin: auth.session.role === "SUPER_ADMIN",
     });
   } catch (error) {
     console.error("[GET /api/guides]", error);

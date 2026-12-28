@@ -5,11 +5,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import {
-  Bell,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Globe2,
+  KeyRound,
   LogOut,
   Menu,
   Moon,
@@ -24,6 +24,10 @@ import type { SessionUser } from "@/lib/auth/session";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { FormDialog } from "@/components/ui/form-dialog";
+import { NotificationBell } from "@/components/layout/notification-bell";
+import { PASSWORD_RULE } from "@/lib/auth/password-rule";
+import { sendJson } from "@/lib/client-api";
 
 interface AppShellProps {
   user: SessionUser;
@@ -50,6 +54,7 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
   >([]);
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [loggingOut, setLoggingOut] = React.useState(false);
+  const [passwordOpen, setPasswordOpen] = React.useState(false);
 
   React.useEffect(() => {
     const q = searchQuery.trim();
@@ -303,13 +308,7 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
               <Calendar className="h-4 w-4" />
             </Link>
 
-            <Link
-              href="/#operational-alerts"
-              title="Cảnh báo vận hành"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-input bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <Bell className="h-4 w-4" />
-            </Link>
+            <NotificationBell />
 
             <Button
               variant="outline"
@@ -324,11 +323,59 @@ export function AppShell({ user, permissionMap, children }: AppShellProps) {
             <div className="hidden items-center gap-2 border-l pl-3 sm:flex">
               <Badge variant="accent">{ROLE_LABELS[user.role]}</Badge>
             </div>
+
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setPasswordOpen(true)}
+              title="Đổi mật khẩu"
+              aria-label="Đổi mật khẩu"
+            >
+              <KeyRound className="h-4 w-4" />
+            </Button>
           </div>
         </header>
 
         <main className="flex-1 p-4 lg:p-6">{children}</main>
       </div>
+
+      {passwordOpen && (
+        <FormDialog
+          title="Đổi mật khẩu"
+          description="Các thiết bị khác đang đăng nhập bằng tài khoản này sẽ bị đăng xuất."
+          fields={[
+            {
+              name: "currentPassword",
+              label: "Mật khẩu hiện tại",
+              type: "password",
+              required: true,
+              wide: true,
+            },
+            {
+              name: "newPassword",
+              label: "Mật khẩu mới",
+              type: "password",
+              required: true,
+              hint: PASSWORD_RULE,
+            },
+            {
+              name: "confirmPassword",
+              label: "Nhập lại mật khẩu mới",
+              type: "password",
+              required: true,
+            },
+          ]}
+          submitLabel="Đổi mật khẩu"
+          onSubmit={async ({ confirmPassword, ...values }) => {
+            if (confirmPassword !== values.newPassword) {
+              throw new Error("Hai lần nhập mật khẩu mới không giống nhau.");
+            }
+            await sendJson("POST", "/api/auth/change-password", values);
+            alert("Đã đổi mật khẩu.");
+          }}
+          onClose={() => setPasswordOpen(false)}
+        />
+      )}
     </div>
   );
 }

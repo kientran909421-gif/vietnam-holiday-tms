@@ -1,8 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-
-export const PASSWORD_RULE = "Mật khẩu cần 10–72 ký tự, có cả chữ và số.";
+import { PASSWORD_RULE } from "./password-rule";
 
 /** bcrypt only reads the first 72 bytes, so longer passwords are refused. */
 export const newPasswordSchema = z

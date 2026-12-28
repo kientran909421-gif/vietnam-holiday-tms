@@ -1,164 +1,98 @@
 "use client";
 
 import * as React from "react";
-import { Lock, Plus } from "lucide-react";
+import { Lock, LockOpen, Plus, Trash2 } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/states";
+import { errorText, RequestError, sendJson } from "@/lib/client-api";
+import {
+  DEPARTURE_STATUS_LABELS,
+  EXPENSE_CATEGORIES,
+  PAYMENT_METHODS,
+  REFUND_STATUS_LABELS,
+} from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd, formatCurrency } from "@/lib/utils";
+import { FinanceDialogs } from "./finance-dialogs";
+import type { FinanceData, FinanceDialog, Settlement } from "./finance-types";
 
-interface FinanceData {
-  summary: {
-    totalRevenueVnd: number;
-    totalCollectedVnd: number;
-    plannedCostVnd: number;
-    actualCostVnd: number;
-    estimatedProfitVnd: number;
-    actualProfitVnd: number;
-    totalArVnd: number;
-    totalApVnd: number;
-  };
-  bookings: Array<{ id: string; code: string; currencyCode: string; balanceDueOriginal: string }>;
-  payments: Array<{
-    id: string;
-    receiptNo: string;
-    currencyCode: string;
-    originalAmount: string;
-    vndAmount: string;
-    fxGainLossVnd: string;
-    paymentDate: string;
-    paymentMethod: string;
-    booking: { code: string };
-  }>;
-  expenses: Array<{
-    id: string;
-    voucherNo: string;
-    category: string;
-    expenseStage: "PLANNED" | "ACTUAL";
-    vndAmount: string;
-    incurredDate: string;
-    departure: { code: string };
-    supplier?: { name: string } | null;
-  }>;
-  settlements: Array<{
-    id: string;
-    code: string;
-    tourName: string;
-    status: string;
-    isLocked: boolean;
-    revenueVnd: number;
-    plannedCostVnd: number;
-    actualCostVnd: number;
-    varianceVnd: number;
-    actualProfitVnd: number;
-  }>;
-  suppliers: Array<{ id: string; name: string }>;
-}
+type TabId =
+  | "payments"
+  | "receivables"
+  | "expenses"
+  | "payables"
+  | "refunds"
+  | "advances"
+  | "settlements"
+  | "rates";
+
+const hidden = "Ẩn theo quyền";
+const money = (value: number | null) => (value === null ? hidden : formatCompactVnd(value));
+const label = (labels: Record<string, string>, key: string) => labels[key] ?? key;
 
 export function FinanceWorkspace() {
   const { businessLine } = useBusinessLine();
-  const [data, setData] = React.useState<FinanceData | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [tab, setTab] = React.useState<"payments" | "expenses" | "settlements">("payments");
-  const [payOpen, setPayOpen] = React.useState(false);
-  const [expOpen, setExpOpen] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
+  const { data, loading, error, reload } = useApiData<FinanceData>(
+    `/api/finance/overview?businessLine=${businessLine}`
+  );
+  const [tab, setTab] = React.useState<TabId>("payments");
+  const [dialog, setDialog] = React.useState<FinanceDialog | null>(null);
 
-  const [payForm, setPayForm] = React.useState({
-    bookingId: "",
-    paymentType: "DEPOSIT",
-    paymentMethod: "BANK_TRANSFER",
-    currencyCode: "VND",
-    originalAmount: "",
-    exchangeRate: "1",
-    paymentDate: new Date().toISOString().slice(0, 10),
-    referenceNo: "",
-  });
-
-  const [expForm, setExpForm] = React.useState({
-    departureId: "",
-    supplierId: "",
-    category: "HOTEL",
-    expenseStage: "ACTUAL",
-    currencyCode: "VND",
-    originalAmount: "",
-    exchangeRate: "1",
-    incurredDate: new Date().toISOString().slice(0, 10),
-    notes: "",
-  });
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  async function settle(s: Settlement, acknowledgeWarnings = false) {
+    if (
+      !acknowledgeWarnings &&
+      !confirm(`Khóa sổ quyết toán chuyến ${s.code}? Sau khi khóa không thể sửa chi phí.`)
+    ) {
+      return;
+    }
     try {
-      const res = await fetch(`/api/finance/overview?businessLine=${businessLine}`, {
-        cache: "no-store",
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
-      setData(json);
+      await sendJson("POST", "/api/finance/settlement", { departureId: s.id, acknowledgeWarnings });
+      reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Lỗi tải tài chính");
-    } finally {
-      setLoading(false);
-    }
-  }, [businessLine]);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
-
-  async function submitPayment(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const res = await fetch("/api/finance/payments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payForm),
-      });
-      if (res.ok) {
-        setPayOpen(false);
-        load();
+      const warnings = e instanceof RequestError ? (e.data.warnings as string[] | undefined) : null;
+      if (!warnings) return alert(errorText(e));
+      if (confirm(`Chuyến ${s.code} còn vấn đề:\n\n${warnings.join("\n")}\n\nVẫn khóa sổ?`)) {
+        await settle(s, true);
       }
-    } finally {
-      setSaving(false);
     }
   }
 
-  async function submitExpense(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
+  async function deleteExpense(id: string, voucherNo: string) {
+    if (!confirm(`Xóa khoản chi ${voucherNo}?`)) return;
     try {
-      const res = await fetch("/api/finance/expenses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...expForm, supplierId: expForm.supplierId || null }),
-      });
-      if (res.ok) {
-        setExpOpen(false);
-        load();
-      }
-    } finally {
-      setSaving(false);
+      await sendJson("DELETE", `/api/finance/expenses/${id}`);
+      reload();
+    } catch (e) {
+      alert(errorText(e));
     }
   }
 
-  async function settleDeparture(departureId: string) {
-    if (!confirm("Khóa sổ quyết toán chuyến tour này? Sau khi khóa không thể sửa chi phí.")) return;
-    const res = await fetch("/api/finance/settlement", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ departureId }),
-    });
-    if (res.ok) load();
-  }
+  if (loading) return <Skeleton className="h-72 w-full" />;
+  if (error || !data)
+    return <ErrorState message={error || "Không có dữ liệu tài chính"} onRetry={reload} />;
+
+  const { summary, actions } = data;
+  const tabs: Array<{ id: TabId; label: string; show: boolean }> = [
+    { id: "payments", label: `Phiếu thu (${data.payments.length})`, show: true },
+    { id: "receivables", label: `Khách nợ (${data.receivables.length})`, show: true },
+    { id: "expenses", label: `Chi phí (${data.expenses.length})`, show: true },
+    {
+      id: "payables",
+      label: `Nợ nhà cung cấp (${data.payables.length})`,
+      show: data.canViewProfit,
+    },
+    { id: "refunds", label: `Hoàn tiền (${data.refunds.length})`, show: true },
+    { id: "advances", label: `Tạm ứng HDV (${data.advances.length})`, show: true },
+    {
+      id: "settlements",
+      label: `Quyết toán (${data.settlements.length})`,
+      show: data.canViewProfit,
+    },
+    { id: "rates", label: "Tỷ giá", show: true },
+  ];
 
   return (
     <div className="space-y-6">
@@ -166,319 +100,410 @@ export function FinanceWorkspace() {
         <div>
           <h1 className="text-xl font-semibold">Quản trị Tài chính & Quyết toán</h1>
           <p className="text-xs text-muted-foreground">
-            Phân tách doanh thu bán tour, thực thu, chi phí dự kiến vs thực tế, chênh lệch tỷ giá và khóa sổ quyết toán
+            Thu, chi, công nợ, hoàn tiền, tạm ứng và khóa sổ quyết toán từng chuyến
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => setExpOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Ghi nhận Chi phí
-          </Button>
-          <Button onClick={() => setPayOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Ghi nhận Phiếu thu
-          </Button>
+        <div className="flex flex-wrap gap-2">
+          {actions.isCashier && (
+            <Button variant="outline" onClick={() => setDialog({ type: "advance" })}>
+              <Plus className="h-4 w-4" />
+              Tạm ứng HDV
+            </Button>
+          )}
+          {actions.canCreateExpense && (
+            <Button variant="outline" onClick={() => setDialog({ type: "expense" })}>
+              <Plus className="h-4 w-4" />
+              Ghi nhận Chi phí
+            </Button>
+          )}
+          {actions.isCashier && (
+            <Button onClick={() => setDialog({ type: "payment" })}>
+              <Plus className="h-4 w-4" />
+              Ghi nhận Phiếu thu
+            </Button>
+          )}
         </div>
       </div>
 
-      {loading ? (
-        <Skeleton className="h-48 w-full" />
-      ) : error ? (
-        <ErrorState message={error} onRetry={load} />
-      ) : data ? (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Doanh thu bán tour</p>
-                <p className="mt-1 text-lg font-semibold">{formatCompactVnd(data.summary.totalRevenueVnd)}</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Tiền thực thu (Cash-in)</p>
-                <p className="mt-1 text-lg font-semibold text-accent">
-                  {formatCompactVnd(data.summary.totalCollectedVnd)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Chi phí Dự kiến / Thực tế</p>
-                <p className="mt-1 text-sm font-semibold">
-                  {formatCompactVnd(data.summary.plannedCostVnd)} /{" "}
-                  {formatCompactVnd(data.summary.actualCostVnd)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Lợi nhuận Thực tế</p>
-                <p className="mt-1 text-lg font-semibold text-success">
-                  {formatCompactVnd(data.summary.actualProfitVnd)}
-                </p>
-              </CardContent>
-            </Card>
-          </div>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Figure title="Doanh thu bán tour" value={money(summary.totalRevenueVnd)} />
+        <Figure
+          title="Thực thu sau hoàn tiền và phí"
+          value={money(summary.netCashInVnd)}
+          note={`Đã thu ${money(summary.totalCollectedVnd)}, đã hoàn ${money(
+            summary.totalRefundedVnd
+          )}`}
+        />
+        <Figure
+          title="Lợi nhuận thực tế"
+          value={money(summary.actualProfitVnd)}
+          note={`Chi phí dự kiến ${money(summary.plannedCostVnd)}, thực tế ${money(
+            summary.actualCostVnd
+          )}`}
+        />
+        <Figure
+          title="Khách còn nợ"
+          value={money(summary.totalArVnd)}
+          note={`Còn nợ nhà cung cấp ${money(summary.totalApVnd)}`}
+        />
+      </div>
 
-          <div className="flex gap-2 border-b">
-            {[
-              { id: "payments", label: `Phiếu thu (${data.payments.length})` },
-              { id: "expenses", label: `Chi phí (${data.expenses.length})` },
-              { id: "settlements", label: `Quyết toán Tour (${data.settlements.length})` },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id as typeof tab)}
-                className={`border-b-2 px-4 py-2 text-sm font-medium ${
-                  tab === t.id
-                    ? "border-accent text-foreground"
-                    : "border-transparent text-muted-foreground"
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+      <div className="flex gap-2 overflow-x-auto border-b">
+        {tabs
+          .filter((t) => t.show)
+          .map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+                tab === t.id
+                  ? "border-accent text-foreground"
+                  : "border-transparent text-muted-foreground"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+      </div>
 
+      <Card>
+        <CardContent className="p-4">
           {tab === "payments" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Lịch sử thu tiền (Multi-currency & FX)</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {data.payments.length === 0 ? (
-                  <EmptyState title="Chưa có phiếu thu" description="Nhấn 'Ghi nhận Phiếu thu' khi khách đặt cọc hoặc thanh toán." />
-                ) : (
-                  <div className="divide-y text-xs">
-                    {data.payments.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between py-2.5">
-                        <div>
-                          <p className="font-semibold">
-                            {p.receiptNo} • BK {p.booking.code}
-                          </p>
-                          <p className="text-muted-foreground">
-                            {p.paymentDate.slice(0, 10)} • {p.paymentMethod}
-                          </p>
-                        </div>
-                        <div className="text-right">
-                          <p className="font-semibold text-success">
-                            {formatCurrency(Number(p.originalAmount), p.currencyCode)}
-                          </p>
-                          <p className="text-muted-foreground">
-                            Quy đổi: {formatCompactVnd(Number(p.vndAmount))}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+            <Rows empty="Chưa có phiếu thu" items={data.payments}>
+              {(p) => (
+                <Row
+                  key={p.id}
+                  title={`${p.receiptNo} • ${p.booking.code}`}
+                  note={`${p.paymentDate.slice(0, 10)} • ${label(PAYMENT_METHODS, p.paymentMethod)}`}
+                >
+                  <Amount
+                    main={formatCurrency(Number(p.originalAmount), p.currencyCode)}
+                    note={
+                      p.currencyCode === "VND"
+                        ? undefined
+                        : `Quy đổi ${formatCompactVnd(Number(p.vndAmount))}`
+                    }
+                    struck={p.status === "VOIDED"}
+                  />
+                  {p.status === "VOIDED" ? (
+                    <Badge variant="destructive">Đã hủy</Badge>
+                  ) : (
+                    actions.isCashier &&
+                    actions.canEdit && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDialog({ type: "void", payment: p })}
+                      >
+                        Hủy phiếu
+                      </Button>
+                    )
+                  )}
+                </Row>
+              )}
+            </Rows>
+          )}
+
+          {tab === "receivables" && (
+            <Rows empty="Không có công nợ khách hàng" items={data.receivables}>
+              {(r) => (
+                <Row
+                  key={r.id}
+                  title={`${r.booking.code} • ${
+                    r.travelAgent?.companyName ?? r.customer?.fullName ?? "Khách lẻ"
+                  }`}
+                  note={`Hạn thu: ${r.dueDate?.slice(0, 10) ?? "chưa đặt"}`}
+                >
+                  <DebtBadge overdue={r.isOverdue} status={r.status} />
+                  <Amount main={formatCurrency(Number(r.outstandingOriginal), r.currencyCode)} />
+                </Row>
+              )}
+            </Rows>
           )}
 
           {tab === "expenses" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Chi phí Dự kiến (PLANNED) & Thực tế (ACTUAL)</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {data.expenses.length === 0 ? (
-                  <EmptyState title="Chưa có khoản chi" description="Chi phí dự kiến tự sinh khi đặt dịch vụ hoặc phân công HDV/xe; nhập chi phí thực tế sau tour." />
-                ) : (
-                  <div className="divide-y text-xs">
-                    {data.expenses.map((e) => (
-                      <div key={e.id} className="flex items-center justify-between py-2.5">
-                        <div>
-                          <p className="font-semibold">
-                            {e.voucherNo} • {e.departure.code} ({e.category})
-                          </p>
-                          <p className="text-muted-foreground">
-                            {e.supplier?.name || e.incurredDate.slice(0, 10)}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <Badge variant={e.expenseStage === "ACTUAL" ? "accent" : "secondary"}>
-                            {e.expenseStage}
-                          </Badge>
-                          <span className="font-semibold">{formatCompactVnd(Number(e.vndAmount))}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+            <Rows
+              empty="Chưa có khoản chi"
+              note="Chi phí dự kiến tự sinh khi đặt dịch vụ hoặc phân công HDV và xe."
+              items={data.expenses}
+            >
+              {(e) => (
+                <Row
+                  key={e.id}
+                  title={`${e.voucherNo} • ${e.departure.code} • ${label(
+                    EXPENSE_CATEGORIES,
+                    e.category
+                  )}`}
+                  note={`${e.incurredDate.slice(0, 10)}${
+                    e.supplier || e.guide ? ` • ${e.supplier?.name ?? e.guide?.fullName}` : ""
+                  }`}
+                >
+                  <Badge variant={e.expenseStage === "ACTUAL" ? "accent" : "secondary"}>
+                    {e.expenseStage === "ACTUAL" ? "Thực tế" : "Dự kiến"}
+                  </Badge>
+                  <Amount main={formatCurrency(Number(e.vndAmount))} />
+                  {actions.canEdit && data.canViewProfit && !e.departure.isLocked && (
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Xóa ${e.voucherNo}`}
+                      onClick={() => deleteExpense(e.id, e.voucherNo)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                    </Button>
+                  )}
+                </Row>
+              )}
+            </Rows>
+          )}
+
+          {tab === "payables" && (
+            <Rows empty="Không còn nợ nhà cung cấp" items={data.payables}>
+              {(p) => (
+                <Row
+                  key={p.id}
+                  title={`${p.supplier.name} • ${p.departure.code}`}
+                  note={`Hạn trả: ${p.dueDate?.slice(0, 10) ?? "chưa đặt"}`}
+                >
+                  <DebtBadge overdue={p.isOverdue} status={p.status} />
+                  <Amount main={formatCurrency(Number(p.outstandingOriginal), p.currencyCode)} />
+                  {actions.isCashier && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setDialog({ type: "paySupplier", payable: p })}
+                    >
+                      Trả tiền
+                    </Button>
+                  )}
+                </Row>
+              )}
+            </Rows>
+          )}
+
+          {tab === "refunds" && (
+            <Rows
+              empty="Chưa có yêu cầu hoàn tiền"
+              note="Hủy Booking đã thu tiền sẽ tự tạo yêu cầu tại đây."
+              items={data.refunds}
+            >
+              {(r) => (
+                <Row key={r.id} title={`${r.refundNo} • ${r.booking.code}`} note={r.reason}>
+                  <Badge variant={r.status === "PAID" ? "success" : "warning"}>
+                    {label(REFUND_STATUS_LABELS, r.status)}
+                  </Badge>
+                  <Amount
+                    main={formatCurrency(Number(r.originalAmount), r.currencyCode)}
+                    note={
+                      Number(r.cancellationFeeOriginal) > 0
+                        ? `Phí hủy ${formatCurrency(
+                            Number(r.cancellationFeeOriginal),
+                            r.currencyCode
+                          )}`
+                        : undefined
+                    }
+                  />
+                  {r.status === "PENDING" && actions.canSettle && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setDialog({ type: "approveRefund", refund: r })}
+                      >
+                        Duyệt
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDialog({ type: "rejectRefund", refund: r })}
+                      >
+                        Từ chối
+                      </Button>
+                    </>
+                  )}
+                  {r.status === "APPROVED" && actions.isCashier && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setDialog({ type: "payRefund", refund: r })}
+                    >
+                      Đã chi tiền
+                    </Button>
+                  )}
+                </Row>
+              )}
+            </Rows>
+          )}
+
+          {tab === "advances" && (
+            <Rows empty="Chưa có phiếu tạm ứng" items={data.advances}>
+              {(a) => (
+                <Row
+                  key={a.id}
+                  title={`${a.code} • ${a.guide.fullName}`}
+                  note={`${a.departure.code} • ${a.issuedAt.slice(0, 10)}`}
+                >
+                  <Badge variant={a.status === "SETTLED" ? "success" : "warning"}>
+                    {a.status === "SETTLED" ? "Đã hoàn ứng" : "Chưa hoàn ứng"}
+                  </Badge>
+                  <Amount
+                    main={formatCurrency(Number(a.issuedAmountVnd))}
+                    note={
+                      a.status === "SETTLED"
+                        ? `Đã chi ${formatCompactVnd(Number(a.spentAmountVnd))}, trả lại ${formatCompactVnd(
+                            Number(a.returnedAmountVnd)
+                          )}`
+                        : undefined
+                    }
+                  />
+                  {a.status !== "SETTLED" && actions.isCashier && actions.canEdit && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setDialog({ type: "settleAdvance", advance: a })}
+                    >
+                      Hoàn ứng
+                    </Button>
+                  )}
+                </Row>
+              )}
+            </Rows>
           )}
 
           {tab === "settlements" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Đối chiếu Dự toán vs Thực tế & Khóa sổ Quyết toán</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {data.settlements.length === 0 ? (
-                  <EmptyState title="Chưa có chuyến tour để quyết toán" description="Các chuyến khởi hành sẽ hiển thị bảng đối chiếu doanh thu & chi phí tại đây." />
-                ) : (
-                  <div className="divide-y text-xs">
-                    {data.settlements.map((s) => (
-                      <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div>
-                          <p className="font-semibold">
-                            {s.code} — {s.tourName}
-                          </p>
-                          <p className="text-muted-foreground">
-                            Doanh thu: {formatCompactVnd(s.revenueVnd)} • Dự toán:{" "}
-                            {formatCompactVnd(s.plannedCostVnd)} • Thực tế:{" "}
-                            {formatCompactVnd(s.actualCostVnd)}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="font-semibold text-success">
-                            Lãi thực: {formatCompactVnd(s.actualProfitVnd)}
-                          </span>
-                          {s.isLocked ? (
-                            <Badge variant="success">Đã khóa sổ</Badge>
-                          ) : (
-                            <Button size="sm" variant="outline" onClick={() => settleDeparture(s.id)}>
-                              <Lock className="h-3.5 w-3.5" />
-                              Chốt sổ
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+            <Rows empty="Chưa có chuyến để quyết toán" items={data.settlements}>
+              {(s) => (
+                <Row
+                  key={s.id}
+                  title={`${s.code}: ${s.tourName}`}
+                  note={`Doanh thu ${money(s.revenueVnd)} • Dự toán ${money(
+                    s.plannedCostVnd
+                  )} • Thực tế ${money(s.actualCostVnd)}`}
+                >
+                  <Amount main={money(s.actualProfitVnd)} note="Lãi thực tế" />
+                  <Badge variant={s.isLocked ? "success" : "secondary"}>
+                    {label(DEPARTURE_STATUS_LABELS, s.status)}
+                  </Badge>
+                  {s.status === "COMPLETED" && !s.isLocked && actions.canSettle && (
+                    <Button size="sm" variant="outline" onClick={() => settle(s)}>
+                      <Lock className="h-3.5 w-3.5" />
+                      Chốt sổ
+                    </Button>
+                  )}
+                  {s.isLocked && actions.canUnlock && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setDialog({ type: "unlock", settlement: s })}
+                    >
+                      <LockOpen className="h-3.5 w-3.5" />
+                      Mở khóa
+                    </Button>
+                  )}
+                </Row>
+              )}
+            </Rows>
           )}
-        </>
-      ) : null}
 
-      {/* Record Payment Modal */}
-      <Modal open={payOpen} onClose={() => setPayOpen(false)} title="Ghi nhận Phiếu thu" size="md">
-        <form onSubmit={submitPayment} className="space-y-3">
-          <Select
-            required
-            value={payForm.bookingId}
-            onChange={(e) => setPayForm({ ...payForm, bookingId: e.target.value })}
-          >
-            <option value="">-- Chọn Booking --</option>
-            {data?.bookings.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.code} (Còn nợ: {b.balanceDueOriginal} {b.currencyCode})
-              </option>
-            ))}
-          </Select>
-          <div className="grid grid-cols-2 gap-2">
-            <Input
-              required
-              type="number"
-              placeholder="Số tiền thu *"
-              value={payForm.originalAmount}
-              onChange={(e) => setPayForm({ ...payForm, originalAmount: e.target.value })}
-            />
-            <Input
-              required
-              type="number"
-              step="0.01"
-              placeholder="Tỷ giá quy VND"
-              value={payForm.exchangeRate}
-              onChange={(e) => setPayForm({ ...payForm, exchangeRate: e.target.value })}
-            />
-          </div>
-          <Input
-            type="date"
-            required
-            value={payForm.paymentDate}
-            onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setPayOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Lưu phiếu thu
-            </Button>
-          </div>
-        </form>
-      </Modal>
+          {tab === "rates" && (
+            <>
+              {actions.canEdit && actions.canSettle && (
+                <Button size="sm" variant="outline" onClick={() => setDialog({ type: "rate" })}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Cập nhật tỷ giá
+                </Button>
+              )}
+              <Rows empty="Chưa có tỷ giá" items={data.exchangeRates}>
+                {(r) => (
+                  <Row
+                    key={r.id}
+                    title={`1 ${r.fromCurrency}`}
+                    note={`Áp dụng từ ${r.effectiveFrom.slice(0, 10)}`}
+                  >
+                    <span>
+                      Mua {Number(r.buyRate).toLocaleString("vi-VN")} ₫ • Bán{" "}
+                      {Number(r.sellRate).toLocaleString("vi-VN")} ₫
+                    </span>
+                  </Row>
+                )}
+              </Rows>
+            </>
+          )}
+        </CardContent>
+      </Card>
 
-      {/* Record Expense Modal */}
-      <Modal open={expOpen} onClose={() => setExpOpen(false)} title="Ghi nhận Chi phí Tour" size="md">
-        <form onSubmit={submitExpense} className="space-y-3">
-          <Select
-            required
-            value={expForm.departureId}
-            onChange={(e) => setExpForm({ ...expForm, departureId: e.target.value })}
-          >
-            <option value="">-- Chọn chuyến khởi hành --</option>
-            {data?.settlements
-              .filter((s) => !s.isLocked)
-              .map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code} — {s.tourName}
-                </option>
-              ))}
-          </Select>
-          <div className="grid grid-cols-2 gap-2">
-            <Select
-              value={expForm.expenseStage}
-              onChange={(e) => setExpForm({ ...expForm, expenseStage: e.target.value })}
-            >
-              <option value="ACTUAL">Chi phí Thực tế (ACTUAL)</option>
-              <option value="PLANNED">Chi phí Dự kiến (PLANNED)</option>
-            </Select>
-            <Select
-              value={expForm.category}
-              onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
-            >
-              <option value="HOTEL">Khách sạn</option>
-              <option value="TRANSPORT">Xe</option>
-              <option value="RESTAURANT">Nhà hàng</option>
-              <option value="GUIDE">HDV</option>
-              <option value="TICKET">Vé tham quan</option>
-              <option value="FLIGHT">Vé máy bay</option>
-              <option value="INCIDENT">Phát sinh</option>
-              <option value="OTHER">Khác</option>
-            </Select>
-          </div>
-          <Select
-            value={expForm.supplierId}
-            onChange={(e) => setExpForm({ ...expForm, supplierId: e.target.value })}
-          >
-            <option value="">-- Nhà cung cấp (nếu có) --</option>
-            {data?.suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </Select>
-          <Input
-            required
-            type="number"
-            placeholder="Số tiền chi (VND) *"
-            value={expForm.originalAmount}
-            onChange={(e) => setExpForm({ ...expForm, originalAmount: e.target.value })}
-          />
-          <Input
-            type="date"
-            required
-            value={expForm.incurredDate}
-            onChange={(e) => setExpForm({ ...expForm, incurredDate: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setExpOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Lưu chi phí
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {dialog && (
+        <FinanceDialogs
+          dialog={dialog}
+          data={data}
+          onDone={reload}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function Figure({ title, value, note }: { title: string; value: string; note?: string }) {
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <p className="text-xs text-muted-foreground">{title}</p>
+        <p className="mt-1 text-lg font-semibold">{value}</p>
+        {note && <p className="mt-1 text-[11px] text-muted-foreground">{note}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Rows<T>({
+  items,
+  empty,
+  note = "",
+  children,
+}: {
+  items: T[];
+  empty: string;
+  note?: string;
+  children: (item: T) => React.ReactNode;
+}) {
+  if (items.length === 0) return <EmptyState title={empty} description={note} />;
+  return <div className="divide-y text-xs">{items.map(children)}</div>;
+}
+
+function Row({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+      <div className="min-w-0">
+        <p className="font-semibold">{title}</p>
+        <p className="text-muted-foreground">{note}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">{children}</div>
+    </div>
+  );
+}
+
+function Amount({ main, note, struck }: { main: string; note?: string; struck?: boolean }) {
+  return (
+    <div className="text-right">
+      <p className={struck ? "text-muted-foreground line-through" : "font-semibold"}>{main}</p>
+      {note && <p className="text-muted-foreground">{note}</p>}
+    </div>
+  );
+}
+
+function DebtBadge({ overdue, status }: { overdue: boolean; status: string }) {
+  if (status === "PAID") return <Badge variant="success">Đã thanh toán</Badge>;
+  return (
+    <Badge variant={overdue ? "destructive" : "secondary"}>{overdue ? "Quá hạn" : "Trong hạn"}</Badge>
   );
 }

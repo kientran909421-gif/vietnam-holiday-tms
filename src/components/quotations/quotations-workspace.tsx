@@ -4,15 +4,19 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowRightCircle, CheckCircle2, Plus, Printer, Trash2 } from "lucide-react";
+import { ArrowRightCircle, CheckCircle2, Pencil, Plus, Printer, Trash2 } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, Textarea } from "@/components/ui/select";
+import { FormDialog } from "@/components/ui/form-dialog";
 import { Modal } from "@/components/ui/modal";
 import { ErrorState } from "@/components/ui/states";
+import { errorText, sendJson } from "@/lib/client-api";
+import { EXPENSE_CATEGORIES, type RateRow } from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { calculateQuotationPricing } from "@/lib/pricing/calculator";
 import { formatCompactVnd, formatCurrency } from "@/lib/utils";
 import type { CostBasis, ExpenseCategory, PricingMode } from "@prisma/client";
@@ -26,6 +30,8 @@ interface QuotationRow {
   exchangeRate: string;
   status: string;
   validUntil: string | null;
+  departureDate: string | null;
+  returnDate: string | null;
   tour?: { id: string; code: string; name: string } | null;
   customer?: { id: string; fullName: string } | null;
   travelAgent?: { id: string; companyName: string } | null;
@@ -34,10 +40,18 @@ interface QuotationRow {
     versionNumber: number;
     pricingMode: PricingMode;
     targetProfitPercent: string;
-    totalCostVnd: string;
+    notes: string | null;
     totalSellOriginal: string;
-    totalSellVnd: string;
-    estimatedProfitVnd: string;
+    estimatedProfitVnd?: string;
+    items?: Array<{
+      category: ExpenseCategory;
+      description: string;
+      costBasis: CostBasis;
+      quantity: string;
+      unitCostOriginal: string;
+      currencyCode: string;
+      exchangeRate: string;
+    }>;
     paxTiers: Array<{
       tierLabel: string;
       payingPax: number;
@@ -64,96 +78,153 @@ interface LookupAgent {
   companyName: string;
 }
 
-const DEFAULT_RATES: Record<string, number> = {
-  VND: 1,
-  USD: 25450,
-  EUR: 27400,
-  CNY: 3560,
-  KRW: 18.6,
-  JPY: 170,
+interface QuotationsResponse {
+  quotations: QuotationRow[];
+  canViewCosts: boolean;
+  tours: LookupTour[];
+  customers: LookupCustomer[];
+  agents: LookupAgent[];
+  exchangeRates: RateRow[];
+  permissions: Record<string, string>;
+}
+
+const CURRENCIES = ["VND", "USD", "EUR", "CNY", "KRW", "JPY"];
+
+const STATUS_LABELS: Record<string, string> = {
+  DRAFT: "Nháp",
+  PENDING_APPROVAL: "Chờ duyệt",
+  APPROVED: "Đã duyệt",
+  SENT: "Đã gửi khách",
+  CONFIRMED: "Đã thành Booking",
+  REJECTED: "Bị từ chối",
+  EXPIRED: "Hết hạn",
 };
+
+interface CostItem {
+  category: ExpenseCategory;
+  description: string;
+  costBasis: CostBasis;
+  quantity: number;
+  unitCostOriginal: number;
+  currencyCode: string;
+  exchangeRate: number;
+}
+
+const EMPTY_FORM = {
+  businessLine: "DOMESTIC" as "DOMESTIC" | "INBOUND",
+  title: "",
+  tourId: "",
+  customerId: "",
+  travelAgentId: "",
+  departureDate: "",
+  returnDate: "",
+  validUntil: "",
+  currencyCode: "VND",
+  exchangeRate: 1,
+  pricingMode: "MARKUP" as PricingMode,
+  targetProfitPercent: 18,
+  payingPax: 15,
+  focPax: 1,
+  notes: "",
+};
+
+const vndItem = (
+  category: ExpenseCategory,
+  description: string,
+  costBasis: CostBasis,
+  quantity: number,
+  unitCostOriginal: number
+): CostItem => ({
+  category,
+  description,
+  costBasis,
+  quantity,
+  unitCostOriginal,
+  currencyCode: "VND",
+  exchangeRate: 1,
+});
+
+const SAMPLE_ITEMS: CostItem[] = [
+  vndItem("TRANSPORT", "Xe du lịch 29 chỗ đón tiễn & tham quan", "PER_GROUP", 3, 3200000),
+  vndItem("HOTEL", "Khách sạn 4 sao (phòng DBL/TWN)", "PER_ROOM", 2, 1600000),
+  vndItem("RESTAURANT", "Ăn chính theo chương trình", "PER_PAX", 5, 220000),
+  vndItem("GUIDE", "Hướng dẫn viên suốt tuyến", "PER_GROUP", 3, 1200000),
+];
 
 export function QuotationsWorkspace() {
   const { businessLine } = useBusinessLine();
   const searchParams = useSearchParams();
-  const [quotations, setQuotations] = React.useState<QuotationRow[]>([]);
-  const [tours, setTours] = React.useState<LookupTour[]>([]);
-  const [customers, setCustomers] = React.useState<LookupCustomer[]>([]);
-  const [agents, setAgents] = React.useState<LookupAgent[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [modalOpen, setModalOpen] = React.useState(false);
+  const { data, loading, error, reload } = useApiData<QuotationsResponse>(
+    `/api/quotations?businessLine=${businessLine}`
+  );
+  const permissions = data?.permissions ?? {};
+  const canEdit = Boolean(permissions["quotations:edit"]);
+  const [editing, setEditing] = React.useState<QuotationRow | "new" | null>(null);
+  const [rejecting, setRejecting] = React.useState<QuotationRow | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
-  const [convertingId, setConvertingId] = React.useState<string | null>(null);
+  const [busyId, setBusyId] = React.useState<string | null>(null);
   const [previewQuote, setPreviewQuote] = React.useState<QuotationRow | null>(null);
+  const [form, setForm] = React.useState(EMPTY_FORM);
+  const [items, setItems] = React.useState<CostItem[]>(SAMPLE_ITEMS);
+  const row = editing === "new" ? null : editing;
 
-  const [form, setForm] = React.useState({
-    businessLine: "DOMESTIC" as "DOMESTIC" | "INBOUND",
-    title: "",
-    tourId: "",
-    customerId: "",
-    travelAgentId: "",
-    departureDate: "",
-    returnDate: "",
-    validUntil: "",
-    currencyCode: "VND",
-    exchangeRate: 1,
-    pricingMode: "MARKUP" as PricingMode,
-    targetProfitPercent: 18,
-    payingPax: 15,
-    focPax: 1,
-    notes: "",
-  });
+  /** 0 when no rate was saved: the user then has to type one, and the server refuses 0. */
+  const rateOf = React.useCallback(
+    (currency: string) =>
+      currency === "VND"
+        ? 1
+        : Number(data?.exchangeRates.find((r) => r.fromCurrency === currency)?.sellRate ?? 0),
+    [data?.exchangeRates]
+  );
 
-  const [items, setItems] = React.useState<
-    Array<{
-      category: ExpenseCategory;
-      description: string;
-      costBasis: CostBasis;
-      quantity: number;
-      unitCostOriginal: number;
-      currencyCode: string;
-      exchangeRate: number;
-    }>
-  >([
-    {
-      category: "TRANSPORT",
-      description: "Xe du lịch 29 chỗ đón tiễn & tham quan",
-      costBasis: "PER_GROUP",
-      quantity: 3,
-      unitCostOriginal: 3200000,
-      currencyCode: "VND",
-      exchangeRate: 1,
+  const patchItem = (index: number, patch: Partial<CostItem>) =>
+    setItems((prev) => prev.map((it, i) => (i === index ? { ...it, ...patch } : it)));
+
+  const openNew = React.useCallback(
+    (preset: Partial<typeof EMPTY_FORM> = {}) => {
+      const currencyCode = preset.businessLine === "INBOUND" ? "USD" : "VND";
+      setForm({ ...EMPTY_FORM, currencyCode, exchangeRate: rateOf(currencyCode), ...preset });
+      setItems(SAMPLE_ITEMS);
+      setFormError(null);
+      setEditing("new");
     },
-    {
-      category: "HOTEL",
-      description: "Khách sạn 4 sao (phòng DBL/TWN)",
-      costBasis: "PER_ROOM",
-      quantity: 2,
-      unitCostOriginal: 1600000,
-      currencyCode: "VND",
-      exchangeRate: 1,
-    },
-    {
-      category: "RESTAURANT",
-      description: "Ăn chính theo chương trình",
-      costBasis: "PER_PAX",
-      quantity: 5,
-      unitCostOriginal: 220000,
-      currencyCode: "VND",
-      exchangeRate: 1,
-    },
-    {
-      category: "GUIDE",
-      description: "Hướng dẫn viên suốt tuyến",
-      costBasis: "PER_GROUP",
-      quantity: 3,
-      unitCostOriginal: 1200000,
-      currencyCode: "VND",
-      exchangeRate: 1,
-    },
-  ]);
+    [rateOf]
+  );
+
+  function openEdit(q: QuotationRow) {
+    const v = q.versions[0];
+    setForm({
+      businessLine: q.businessLine,
+      title: q.title,
+      tourId: q.tour?.id ?? "",
+      customerId: q.customer?.id ?? "",
+      travelAgentId: q.travelAgent?.id ?? "",
+      departureDate: q.departureDate?.slice(0, 10) ?? "",
+      returnDate: q.returnDate?.slice(0, 10) ?? "",
+      validUntil: q.validUntil?.slice(0, 10) ?? "",
+      currencyCode: q.currencyCode,
+      exchangeRate: Number(q.exchangeRate),
+      pricingMode: v?.pricingMode ?? "MARKUP",
+      targetProfitPercent: Number(v?.targetProfitPercent ?? 18),
+      payingPax: v?.paxTiers[0]?.payingPax ?? 1,
+      focPax: v?.paxTiers[0]?.focPax ?? 0,
+      notes: v?.notes ?? "",
+    });
+    setItems(
+      (v?.items ?? []).map((it) => ({
+        category: it.category,
+        description: it.description,
+        costBasis: it.costBasis,
+        quantity: Number(it.quantity),
+        unitCostOriginal: Number(it.unitCostOriginal),
+        currencyCode: it.currencyCode,
+        exchangeRate: Number(it.exchangeRate),
+      }))
+    );
+    setFormError(null);
+    setEditing(q);
+  }
 
   const liveCalc = React.useMemo(
     () =>
@@ -168,104 +239,53 @@ export function QuotationsWorkspace() {
     [items, form.payingPax, form.focPax, form.pricingMode, form.targetProfitPercent, form.exchangeRate]
   );
 
-  const fetchQuotations = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/quotations?businessLine=${businessLine}`, {
-        cache: "no-store",
+  // Opened from CRM: the customer or agent is already chosen. Runs once, when the rates are loaded.
+  const handledParams = React.useRef(false);
+  React.useEffect(() => {
+    if (!data || handledParams.current) return;
+    handledParams.current = true;
+    const customerId = searchParams.get("customerId") ?? "";
+    const travelAgentId = searchParams.get("travelAgentId") ?? "";
+    if (customerId || travelAgentId) {
+      openNew({
+        businessLine: searchParams.get("businessLine") === "INBOUND" ? "INBOUND" : "DOMESTIC",
+        customerId,
+        travelAgentId,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không thể tải báo giá");
-      setQuotations(json.quotations ?? []);
-      setTours(json.tours ?? []);
-      setCustomers(json.customers ?? []);
-      setAgents(json.agents ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi tải báo giá");
+    }
+  }, [data, searchParams, openNew]);
+
+  /** For one-click actions, which have no form to show an error in. */
+  async function act(id: string, path: "approve" | "convert", body?: unknown) {
+    setBusyId(id);
+    try {
+      await sendJson("POST", `/api/quotations/${id}/${path}`, body);
+      reload();
+    } catch (e) {
+      alert(errorText(e));
     } finally {
-      setLoading(false);
+      setBusyId(null);
     }
-  }, [businessLine]);
-
-  React.useEffect(() => {
-    fetchQuotations();
-  }, [fetchQuotations]);
-
-  // Zero-re-entry handoff from CRM: pre-fill customer or travel agent automatically
-  React.useEffect(() => {
-    const qCustomerId = searchParams.get("customerId");
-    const qAgentId = searchParams.get("travelAgentId");
-    const qBl = searchParams.get("businessLine");
-    if (qCustomerId || qAgentId) {
-      const bl = qBl === "INBOUND" ? "INBOUND" : "DOMESTIC";
-      const cur = bl === "INBOUND" ? "USD" : "VND";
-      setForm((prev) => ({
-        ...prev,
-        businessLine: bl,
-        currencyCode: cur,
-        exchangeRate: DEFAULT_RATES[cur],
-        customerId: qCustomerId || "",
-        travelAgentId: qAgentId || "",
-      }));
-      setModalOpen(true);
-    }
-  }, [searchParams]);
-
-  async function handleApproveAction(id: string, action: "SUBMIT" | "APPROVE" | "SEND") {
-    const res = await fetch(`/api/quotations/${id}/approve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      alert(json.error || "Không thể cập nhật trạng thái báo giá");
-      return;
-    }
-    fetchQuotations();
   }
 
-  async function handleCreateQuotation(e: React.FormEvent) {
+  async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
     setSaving(true);
     try {
-      const res = await fetch("/api/quotations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          tourId: form.tourId || null,
-          customerId: form.customerId || null,
-          travelAgentId: form.travelAgentId || null,
-          items,
-        }),
+      await sendJson("POST", row ? `/api/quotations/${row.id}/versions` : "/api/quotations", {
+        ...form,
+        tourId: form.tourId || null,
+        customerId: form.customerId || null,
+        travelAgentId: form.travelAgentId || null,
+        items,
       });
-      const json = await res.json();
-      if (!res.ok) {
-        setFormError(json.error || "Không thể tạo báo giá");
-        return;
-      }
-      setModalOpen(false);
-      fetchQuotations();
+      setEditing(null);
+      reload();
+    } catch (err) {
+      setFormError(errorText(err));
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleConvertToBooking(id: string) {
-    setConvertingId(id);
-    try {
-      const res = await fetch(`/api/quotations/${id}/convert`, { method: "POST" });
-      const json = await res.json();
-      if (!res.ok) {
-        alert(json.error || "Không thể chuyển đổi báo giá");
-        return;
-      }
-      fetchQuotations();
-    } finally {
-      setConvertingId(null);
     }
   }
 
@@ -304,9 +324,11 @@ export function QuotationsWorkspace() {
             <p className="font-semibold">
               {formatCurrency(Number(v.totalSellOriginal), row.original.currencyCode)}
             </p>
-            <p className="text-xs text-muted-foreground">
-              Lãi dự kiến: {formatCompactVnd(Number(v.estimatedProfitVnd))}
-            </p>
+            {data?.canViewCosts && v.estimatedProfitVnd !== undefined && (
+              <p className="text-xs text-muted-foreground">
+                Lãi dự kiến: {formatCompactVnd(Number(v.estimatedProfitVnd))}
+              </p>
+            )}
           </div>
         ) : (
           "—"
@@ -326,7 +348,7 @@ export function QuotationsWorkspace() {
               : "warning"
           }
         >
-          {row.original.status}
+          {STATUS_LABELS[row.original.status] ?? row.original.status}
         </Badge>
       ),
     },
@@ -344,15 +366,46 @@ export function QuotationsWorkspace() {
             <Printer className="h-3.5 w-3.5" />
             PDF
           </Button>
-          {row.original.status === "DRAFT" && (
+          {canEdit && !row.original.booking && row.original.status !== "CONFIRMED" && (
+            <Button variant="ghost" size="sm" onClick={() => openEdit(row.original)}>
+              <Pencil className="h-3.5 w-3.5" />
+              Sửa
+            </Button>
+          )}
+          {canEdit && ["DRAFT", "REJECTED"].includes(row.original.status) && (
             <Button
               variant="outline"
               size="sm"
-              onClick={() => handleApproveAction(row.original.id, "APPROVE")}
-              title="Duyệt báo giá (Sales Mgr / Director)"
+              disabled={busyId === row.original.id}
+              onClick={() => act(row.original.id, "approve", { action: "SUBMIT" })}
             >
-              <CheckCircle2 className="h-3.5 w-3.5 text-success" />
-              Duyệt
+              Trình duyệt
+            </Button>
+          )}
+          {permissions["quotations:approve"] && row.original.status === "PENDING_APPROVAL" && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyId === row.original.id}
+                onClick={() => act(row.original.id, "approve", { action: "APPROVE" })}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                Duyệt
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setRejecting(row.original)}>
+                Từ chối
+              </Button>
+            </>
+          )}
+          {canEdit && row.original.status === "APPROVED" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busyId === row.original.id}
+              onClick={() => act(row.original.id, "approve", { action: "SEND" })}
+            >
+              Đã gửi khách
             </Button>
           )}
           {row.original.booking ? (
@@ -362,15 +415,18 @@ export function QuotationsWorkspace() {
               </Badge>
             </Link>
           ) : (
-            <Button
-              variant="accent"
-              size="sm"
-              disabled={convertingId === row.original.id}
-              onClick={() => handleConvertToBooking(row.original.id)}
-            >
-              <ArrowRightCircle className="h-3.5 w-3.5" />
-              {convertingId === row.original.id ? "Đang chuyển..." : "Thành Booking"}
-            </Button>
+            permissions["bookings:create"] &&
+            ["APPROVED", "SENT"].includes(row.original.status) && (
+              <Button
+                variant="accent"
+                size="sm"
+                disabled={busyId === row.original.id}
+                onClick={() => act(row.original.id, "convert")}
+              >
+                <ArrowRightCircle className="h-3.5 w-3.5" />
+                Thành Booking
+              </Button>
+            )
           )}
         </div>
       ),
@@ -388,23 +444,20 @@ export function QuotationsWorkspace() {
             Tính giá vốn tự động, hỗ trợ FOC, Markup/Margin, đa tiền tệ và chuyển đổi 1-click sang Booking
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setFormError(null);
-            setModalOpen(true);
-          }}
-        >
-          <Plus className="h-4 w-4" />
-          Lập Báo giá mới
-        </Button>
+        {permissions["quotations:create"] && (
+          <Button onClick={() => openNew()}>
+            <Plus className="h-4 w-4" />
+            Lập Báo giá mới
+          </Button>
+        )}
       </div>
 
       {error ? (
-        <ErrorState message={error} onRetry={fetchQuotations} />
+        <ErrorState message={error} onRetry={reload} />
       ) : (
         <DataTable
           columns={columns}
-          data={quotations}
+          data={data?.quotations ?? []}
           isLoading={loading}
           searchPlaceholder="Tìm mã báo giá, tiêu đề, khách hàng..."
           emptyTitle="Chưa có báo giá nào"
@@ -414,13 +467,17 @@ export function QuotationsWorkspace() {
 
       {/* Quotation Builder Modal */}
       <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Quotation Builder — Lập dự toán & Báo giá Tour"
-        description="Tỷ giá sẽ được đóng băng tại thời điểm lưu báo giá."
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={row ? `Sửa báo giá ${row.code}` : "Lập dự toán & Báo giá Tour"}
+        description={
+          row
+            ? "Lưu thành phiên bản mới, báo giá trở về Nháp và cần duyệt lại."
+            : "Tỷ giá được giữ nguyên từ lúc lưu báo giá."
+        }
         size="xl"
       >
-        <form onSubmit={handleCreateQuotation} className="space-y-4">
+        <form onSubmit={handleSave} className="space-y-4">
           {formError && (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
               {formError}
@@ -440,6 +497,7 @@ export function QuotationsWorkspace() {
             <div>
               <label className="mb-1 block text-xs font-medium">Mảng kinh doanh</label>
               <Select
+                disabled={Boolean(row)}
                 value={form.businessLine}
                 onChange={(e) => {
                   const bl = e.target.value as "DOMESTIC" | "INBOUND";
@@ -447,8 +505,9 @@ export function QuotationsWorkspace() {
                   setForm({
                     ...form,
                     businessLine: bl,
+                    tourId: "",
                     currencyCode: cur,
-                    exchangeRate: DEFAULT_RATES[cur],
+                    exchangeRate: rateOf(cur),
                   });
                 }}
               >
@@ -463,7 +522,9 @@ export function QuotationsWorkspace() {
                 onChange={(e) => setForm({ ...form, tourId: e.target.value })}
               >
                 <option value="">-- Chọn tour --</option>
-                {tours.map((t) => (
+                {(data?.tours ?? [])
+                  .filter((t) => t.businessLine === form.businessLine)
+                  .map((t) => (
                   <option key={t.id} value={t.id}>
                     [{t.code}] {t.name}
                   </option>
@@ -477,7 +538,7 @@ export function QuotationsWorkspace() {
                 onChange={(e) => setForm({ ...form, customerId: e.target.value })}
               >
                 <option value="">-- Không chọn --</option>
-                {customers.map((c) => (
+                {data?.customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.fullName} ({c.code})
                   </option>
@@ -491,7 +552,7 @@ export function QuotationsWorkspace() {
                 onChange={(e) => setForm({ ...form, travelAgentId: e.target.value })}
               >
                 <option value="">-- Không chọn --</option>
-                {agents.map((a) => (
+                {data?.agents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.companyName} ({a.code})
                   </option>
@@ -552,11 +613,11 @@ export function QuotationsWorkspace() {
                   setForm({
                     ...form,
                     currencyCode: e.target.value,
-                    exchangeRate: DEFAULT_RATES[e.target.value] ?? 1,
+                    exchangeRate: rateOf(e.target.value),
                   })
                 }
               >
-                {Object.keys(DEFAULT_RATES).map((c) => (
+                {CURRENCIES.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
@@ -567,7 +628,8 @@ export function QuotationsWorkspace() {
               <label className="mb-1 block text-[11px] font-medium">Tỷ giá quy VND</label>
               <Input
                 type="number"
-                step="0.01"
+                step="any"
+                disabled={form.currencyCode === "VND"}
                 value={form.exchangeRate}
                 onChange={(e) => setForm({ ...form, exchangeRate: Number(e.target.value) })}
               />
@@ -609,15 +671,7 @@ export function QuotationsWorkspace() {
                 onClick={() =>
                   setItems((prev) => [
                     ...prev,
-                    {
-                      category: "TICKET",
-                      description: "Vé tham quan",
-                      costBasis: "PER_PAX",
-                      quantity: 1,
-                      unitCostOriginal: 200000,
-                      currencyCode: "VND",
-                      exchangeRate: 1,
-                    },
+                    vndItem("TICKET", "Vé tham quan", "PER_PAX", 1, 200000),
                   ])
                 }
               >
@@ -629,83 +683,94 @@ export function QuotationsWorkspace() {
             {items.map((item, idx) => (
               <div key={idx} className="grid gap-2 sm:grid-cols-12">
                 <Select
+                  aria-label="Hạng mục"
                   className="sm:col-span-2"
                   value={item.category}
                   onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((it, i) =>
-                        i === idx ? { ...it, category: e.target.value as ExpenseCategory } : it
-                      )
-                    )
+                    patchItem(idx, { category: e.target.value as ExpenseCategory })
                   }
                 >
-                  <option value="TRANSPORT">Xe</option>
-                  <option value="HOTEL">Khách sạn</option>
-                  <option value="RESTAURANT">Ăn uống</option>
-                  <option value="GUIDE">HDV</option>
-                  <option value="TICKET">Vé tham quan</option>
-                  <option value="OPERATION">Vận hành</option>
-                  <option value="OTHER">Khác</option>
+                  {Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
                 </Select>
                 <Input
-                  className="sm:col-span-4"
+                  aria-label="Mô tả"
+                  className="sm:col-span-3"
                   value={item.description}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((it, i) =>
-                        i === idx ? { ...it, description: e.target.value } : it
-                      )
-                    )
-                  }
+                  onChange={(e) => patchItem(idx, { description: e.target.value })}
                 />
                 <Select
+                  aria-label="Cách tính"
                   className="sm:col-span-2"
                   value={item.costBasis}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((it, i) =>
-                        i === idx ? { ...it, costBasis: e.target.value as CostBasis } : it
-                      )
-                    )
-                  }
+                  onChange={(e) => patchItem(idx, { costBasis: e.target.value as CostBasis })}
                 >
                   <option value="PER_GROUP">Theo đoàn</option>
                   <option value="PER_PAX">Theo khách</option>
                   <option value="PER_ROOM">Theo phòng</option>
                 </Select>
                 <Input
+                  aria-label="Số lượng"
                   type="number"
-                  className="sm:col-span-1"
+                  min={0}
+                  step="any"
+                  className="px-2 sm:col-span-1"
                   value={item.quantity}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((it, i) =>
-                        i === idx ? { ...it, quantity: Number(e.target.value) } : it
-                      )
-                    )
-                  }
+                  onChange={(e) => patchItem(idx, { quantity: Number(e.target.value) })}
                 />
                 <Input
+                  aria-label="Đơn giá"
                   type="number"
-                  className="sm:col-span-2"
+                  min={0}
+                  step="any"
+                  className="px-2 sm:col-span-2"
                   value={item.unitCostOriginal}
-                  onChange={(e) =>
-                    setItems((prev) =>
-                      prev.map((it, i) =>
-                        i === idx ? { ...it, unitCostOriginal: Number(e.target.value) } : it
-                      )
-                    )
-                  }
+                  onChange={(e) => patchItem(idx, { unitCostOriginal: Number(e.target.value) })}
                 />
+                <Select
+                  aria-label="Loại tiền"
+                  className="px-1 sm:col-span-1"
+                  value={item.currencyCode}
+                  onChange={(e) =>
+                    patchItem(idx, {
+                      currencyCode: e.target.value,
+                      exchangeRate: rateOf(e.target.value),
+                    })
+                  }
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </Select>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
+                  aria-label="Xóa hạng mục"
                   className="sm:col-span-1"
                   onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-destructive" />
                 </Button>
+                {item.currencyCode !== "VND" && (
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-12">
+                    Tỷ giá 1 {item.currencyCode} =
+                    <Input
+                      type="number"
+                      min={0}
+                      step="any"
+                      className="h-7 w-32"
+                      value={item.exchangeRate}
+                      onChange={(e) => patchItem(idx, { exchangeRate: Number(e.target.value) })}
+                    />
+                    VND
+                  </label>
+                )}
               </div>
             ))}
           </div>
@@ -749,7 +814,7 @@ export function QuotationsWorkspace() {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
+            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
               Hủy
             </Button>
             <Button type="submit" disabled={saving}>
@@ -831,6 +896,22 @@ export function QuotationsWorkspace() {
           </div>
         )}
       </Modal>
+
+      {rejecting && (
+        <FormDialog
+          title={`Từ chối báo giá ${rejecting.code}`}
+          fields={[{ name: "reason", label: "Lý do từ chối", type: "textarea", required: true }]}
+          submitLabel="Từ chối"
+          onSubmit={async (values) => {
+            await sendJson("POST", `/api/quotations/${rejecting.id}/approve`, {
+              action: "REJECT",
+              ...values,
+            });
+            reload();
+          }}
+          onClose={() => setRejecting(null)}
+        />
+      )}
     </div>
   );
 }

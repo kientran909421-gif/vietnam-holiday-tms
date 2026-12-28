@@ -8,11 +8,22 @@ import { useBusinessLine } from "@/components/providers/app-providers";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select, Textarea } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
+import { FormDialog, type FormField, type FormValues } from "@/components/ui/form-dialog";
 import { ErrorState } from "@/components/ui/states";
+import { manualBookingTargets } from "@/lib/booking/state-machine";
+import { errorText, sendJson } from "@/lib/client-api";
+import {
+  BOOKING_STATUS_LABELS,
+  BUSINESS_LINES,
+  currencyFields,
+  fillRate,
+  toOptions,
+  withEmpty,
+  type RateRow,
+} from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCurrency } from "@/lib/utils";
+import type { BookingStatus } from "@prisma/client";
 
 interface BookingRow {
   id: string;
@@ -25,143 +36,173 @@ interface BookingRow {
   totalAmountOriginal: string;
   paidAmountOriginal: string;
   balanceDueOriginal: string;
-  status: string;
+  status: BookingStatus;
   tour: { code: string; name: string };
   departure?: { code: string; status: string } | null;
   customer?: { fullName: string } | null;
   travelAgent?: { companyName: string } | null;
 }
 
-const BOOKING_STATUSES = [
-  "NEW",
-  "PENDING",
-  "QUOTATION_SENT",
-  "CONFIRMED",
-  "PARTIALLY_PAID",
-  "FULLY_PAID",
-  "OPERATING",
-  "COMPLETED",
-  "CANCELLED",
-  "REFUNDED",
-];
+interface BookingsResponse {
+  bookings: BookingRow[];
+  tours: Array<{ id: string; code: string; name: string; businessLine: string }>;
+  customers: Array<{ id: string; code: string; fullName: string }>;
+  agents: Array<{ id: string; companyName: string }>;
+  departures: Array<{
+    id: string;
+    code: string;
+    tourId: string;
+    departureDate: string;
+    returnDate: string;
+    maxCapacity: number;
+    bookedPax: number;
+    heldPax: number;
+  }>;
+  exchangeRates: RateRow[];
+  permissions: Record<string, string>;
+}
 
 export function BookingsWorkspace() {
   const { businessLine } = useBusinessLine();
-  const [bookings, setBookings] = React.useState<BookingRow[]>([]);
-  const [tours, setTours] = React.useState<Array<{ id: string; code: string; name: string }>>([]);
-  const [customers, setCustomers] = React.useState<Array<{ id: string; fullName: string }>>([]);
-  const [agents, setAgents] = React.useState<Array<{ id: string; companyName: string }>>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+  const { data, loading, error, reload } = useApiData<BookingsResponse>(
+    `/api/bookings?businessLine=${businessLine}`
+  );
   const [createOpen, setCreateOpen] = React.useState(false);
   const [statusModal, setStatusModal] = React.useState<BookingRow | null>(null);
-  const [newStatus, setNewStatus] = React.useState("CONFIRMED");
-  const [statusReason, setStatusReason] = React.useState("");
-  const [formError, setFormError] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
+  const [notice, setNotice] = React.useState<string | null>(null);
+  const permissions = data?.permissions ?? {};
 
-  const [form, setForm] = React.useState({
-    businessLine: "DOMESTIC",
-    tourId: "",
-    customerId: "",
-    travelAgentId: "",
-    departureDate: "",
-    returnDate: "",
-    adultCount: "2",
-    childCount: "0",
-    focCount: "0",
-    currencyCode: "VND",
-    exchangeRate: "1",
-    totalAmountOriginal: "9000000",
-    depositRequiredOriginal: "3000000",
-    specialRequests: "",
-  });
-
-  const fetchBookings = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/bookings?businessLine=${businessLine}`, {
-        cache: "no-store",
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không thể tải danh sách Booking");
-      setBookings(json.bookings ?? []);
-      setTours(json.tours ?? []);
-      setCustomers(json.customers ?? []);
-      setAgents(json.agents ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi tải Booking");
-    } finally {
-      setLoading(false);
-    }
-  }, [businessLine]);
-
-  React.useEffect(() => {
-    fetchBookings();
-  }, [fetchBookings]);
-
-  async function handleCreateBooking(e: React.FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-    setSaving(true);
-    try {
-      const res = await fetch("/api/bookings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          customerId: form.customerId || null,
-          travelAgentId: form.travelAgentId || null,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setFormError(json.error || "Không thể tạo Booking");
-        return;
-      }
-      setCreateOpen(false);
-      fetchBookings();
-    } finally {
-      setSaving(false);
-    }
+  function createFields(values: FormValues): FormField[] {
+    const departures = (data?.departures ?? []).filter((d) => d.tourId === values.tourId);
+    return [
+      {
+        name: "businessLine",
+        label: "Mảng kinh doanh",
+        type: "select",
+        options: toOptions(BUSINESS_LINES),
+      },
+      {
+        name: "tourId",
+        label: "Sản phẩm Tour",
+        type: "select",
+        required: true,
+        options: withEmpty(
+          "-- Chọn tour --",
+          (data?.tours ?? [])
+            .filter((t) => t.businessLine === values.businessLine)
+            .map((t) => ({ value: t.id, label: `[${t.code}] ${t.name}` }))
+        ),
+      },
+      {
+        name: "departureId",
+        label: "Chuyến khởi hành",
+        type: "select",
+        wide: true,
+        options: withEmpty(
+          "Mở chuyến mới cho Booking này",
+          departures.map((d) => ({
+            value: d.id,
+            label: `${d.code}: ${d.departureDate.slice(0, 10)} → ${d.returnDate.slice(0, 10)}, còn ${
+              d.maxCapacity - d.bookedPax - d.heldPax
+            } chỗ`,
+          }))
+        ),
+      },
+      {
+        name: "customerId",
+        label: "Khách hàng",
+        type: "select",
+        options: withEmpty(
+          "-- Không chọn --",
+          (data?.customers ?? []).map((c) => ({ value: c.id, label: `${c.fullName} (${c.code})` }))
+        ),
+      },
+      {
+        name: "travelAgentId",
+        label: "Đại lý gửi khách",
+        type: "select",
+        options: withEmpty(
+          "-- Không chọn --",
+          (data?.agents ?? []).map((a) => ({ value: a.id, label: a.companyName }))
+        ),
+      },
+      ...(values.departureId
+        ? []
+        : [
+            {
+              name: "departureDate",
+              label: "Ngày khởi hành",
+              type: "date" as const,
+              required: true,
+            },
+            { name: "returnDate", label: "Ngày kết thúc", type: "date" as const, required: true },
+          ]),
+      { name: "adultCount", label: "Người lớn", type: "number", required: true, min: 1 },
+      { name: "childCount", label: "Trẻ em", type: "number" },
+      { name: "infantCount", label: "Em bé", type: "number" },
+      { name: "focCount", label: "Miễn phí (FOC)", type: "number" },
+      ...currencyFields(values),
+      {
+        name: "totalAmountOriginal",
+        label: `Tổng giá trị (${values.currencyCode})`,
+        type: "number",
+        required: true,
+      },
+      {
+        name: "depositRequiredOriginal",
+        label: `Tiền cọc yêu cầu (${values.currencyCode})`,
+        type: "number",
+      },
+      { name: "specialRequests", label: "Yêu cầu đặc biệt", type: "textarea" },
+    ];
   }
 
-  async function handleUpdateStatus(e: React.FormEvent) {
-    e.preventDefault();
+  function onCreateChange(values: FormValues, name: string): FormValues {
+    if (name === "businessLine") return { ...values, tourId: "", departureId: "" };
+    if (name === "tourId") return { ...values, departureId: "" };
+    if (name === "departureId") {
+      const dep = data?.departures.find((d) => d.id === values.departureId);
+      return dep
+        ? {
+            ...values,
+            departureDate: dep.departureDate.slice(0, 10),
+            returnDate: dep.returnDate.slice(0, 10),
+          }
+        : values;
+    }
+    return fillRate(values, name, data?.exchangeRates);
+  }
+
+  async function createBooking(values: FormValues) {
+    await sendJson("POST", "/api/bookings", {
+      ...values,
+      departureId: values.departureId || null,
+      customerId: values.customerId || null,
+      travelAgentId: values.travelAgentId || null,
+    });
+    reload();
+  }
+
+  async function updateStatus(values: FormValues) {
     if (!statusModal) return;
-    setSaving(true);
-    setFormError(null);
-    try {
-      const res = await fetch(`/api/bookings/${statusModal.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus, reason: statusReason }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setFormError(json.error || "Cập nhật thất bại");
-        return;
-      }
-      setStatusModal(null);
-      setStatusReason("");
-      fetchBookings();
-    } finally {
-      setSaving(false);
-    }
+    const result = await sendJson<{ ordersToCancel?: string[]; refundRequested?: boolean }>(
+      "PATCH",
+      `/api/bookings/${statusModal.id}`,
+      values
+    );
+    setNotice(cancelNotice(statusModal.code, result));
+    reload();
   }
 
-  async function handleDeleteBooking(id: string) {
-    if (!confirm("Xác nhận xóa mềm Booking này? (Hệ thống sẽ chặn nếu đã có thanh toán)")) {
-      return;
+  async function handleDeleteBooking(row: BookingRow) {
+    if (!confirm(`Xóa Booking ${row.code}? Chỗ đã giữ trên chuyến đi sẽ được trả lại.`)) return;
+    try {
+      const result = await sendJson<{ ordersToCancel?: string[] }>("DELETE", `/api/bookings/${row.id}`);
+      setNotice(cancelNotice(row.code, result));
+      reload();
+    } catch (e) {
+      alert(errorText(e));
     }
-    const res = await fetch(`/api/bookings/${id}`, { method: "DELETE" });
-    const json = await res.json();
-    if (!res.ok) {
-      alert(json.error || "Không thể xóa Booking");
-      return;
-    }
-    fetchBookings();
   }
 
   const columns: ColumnDef<BookingRow>[] = [
@@ -231,7 +272,7 @@ export function BookingsWorkspace() {
               : "warning"
           }
         >
-          {row.original.status}
+          {BOOKING_STATUS_LABELS[row.original.status] ?? row.original.status}
         </Badge>
       ),
     },
@@ -240,26 +281,23 @@ export function BookingsWorkspace() {
       header: "",
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setFormError(null);
-              setStatusModal(row.original);
-              setNewStatus(row.original.status);
-            }}
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Trạng thái
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => handleDeleteBooking(row.original.id)}
-            title="Xóa booking (chỉ áp dụng nếu chưa thu tiền)"
-          >
-            <Trash2 className="h-3.5 w-3.5 text-destructive" />
-          </Button>
+          {permissions["bookings:edit"] && manualBookingTargets(row.original.status).length > 0 && (
+            <Button variant="ghost" size="sm" onClick={() => setStatusModal(row.original)}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              Trạng thái
+            </Button>
+          )}
+          {permissions["bookings:delete"] && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => handleDeleteBooking(row.original)}
+              title="Xóa booking (chỉ khi chưa thu tiền)"
+              aria-label={`Xóa ${row.original.code}`}
+            >
+              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+            </Button>
+          )}
         </div>
       ),
     },
@@ -276,23 +314,24 @@ export function BookingsWorkspace() {
             Theo dõi vòng đời 10 trạng thái, liên kết Departure tự động, công nợ phải thu và lịch sử thao tác
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setFormError(null);
-            setCreateOpen(true);
-          }}
-        >
-          <Plus className="h-4 w-4" />
-          Tạo Booking mới
-        </Button>
+        {permissions["bookings:create"] && (
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4" />
+            Tạo Booking mới
+          </Button>
+        )}
       </div>
 
+      {notice && (
+        <div className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">{notice}</div>
+      )}
+
       {error ? (
-        <ErrorState message={error} onRetry={fetchBookings} />
+        <ErrorState message={error} onRetry={reload} />
       ) : (
         <DataTable
           columns={columns}
-          data={bookings}
+          data={data?.bookings ?? []}
           isLoading={loading}
           searchPlaceholder="Tìm mã booking, tên tour, khách hàng..."
           emptyTitle="Chưa có Booking nào"
@@ -300,185 +339,64 @@ export function BookingsWorkspace() {
         />
       )}
 
-      {/* Create Booking Modal */}
-      <Modal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        title="Tạo Booking mới"
-        description="Hệ thống tự động tạo Departure, Operation Sheet và Công nợ phải thu (AR)."
-      >
-        <form onSubmit={handleCreateBooking} className="space-y-4">
-          {formError && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-              {formError}
-            </div>
-          )}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium">Mảng kinh doanh *</label>
-              <Select
-                value={form.businessLine}
-                onChange={(e) => setForm({ ...form, businessLine: e.target.value })}
-              >
-                <option value="DOMESTIC">Nội địa (Domestic)</option>
-                <option value="INBOUND">Quốc tế (Inbound)</option>
-              </Select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Sản phẩm Tour *</label>
-              <Select
-                required
-                value={form.tourId}
-                onChange={(e) => setForm({ ...form, tourId: e.target.value })}
-              >
-                <option value="">-- Chọn tour --</option>
-                {tours.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    [{t.code}] {t.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Khách hàng</label>
-              <Select
-                value={form.customerId}
-                onChange={(e) => setForm({ ...form, customerId: e.target.value })}
-              >
-                <option value="">-- Không chọn --</option>
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.fullName}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Đại lý gửi khách</label>
-              <Select
-                value={form.travelAgentId}
-                onChange={(e) => setForm({ ...form, travelAgentId: e.target.value })}
-              >
-                <option value="">-- Không chọn --</option>
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.companyName}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Ngày khởi hành *</label>
-              <Input
-                type="date"
-                required
-                value={form.departureDate}
-                onChange={(e) => setForm({ ...form, departureDate: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Ngày kết thúc *</label>
-              <Input
-                type="date"
-                required
-                value={form.returnDate}
-                onChange={(e) => setForm({ ...form, returnDate: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Người lớn / Trẻ em / FOC</label>
-              <div className="grid grid-cols-3 gap-2">
-                <Input
-                  type="number"
-                  min={1}
-                  value={form.adultCount}
-                  onChange={(e) => setForm({ ...form, adultCount: e.target.value })}
-                />
-                <Input
-                  type="number"
-                  min={0}
-                  value={form.childCount}
-                  onChange={(e) => setForm({ ...form, childCount: e.target.value })}
-                />
-                <Input
-                  type="number"
-                  min={0}
-                  value={form.focCount}
-                  onChange={(e) => setForm({ ...form, focCount: e.target.value })}
-                />
-              </div>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium">Tổng giá trị ({form.currencyCode}) *</label>
-              <Input
-                type="number"
-                required
-                value={form.totalAmountOriginal}
-                onChange={(e) => setForm({ ...form, totalAmountOriginal: e.target.value })}
-              />
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Yêu cầu đặc biệt</label>
-            <Textarea
-              value={form.specialRequests}
-              onChange={(e) => setForm({ ...form, specialRequests: e.target.value })}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Đang lưu..." : "Tạo Booking"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {createOpen && (
+        <FormDialog
+          title="Tạo Booking mới"
+          description="Chọn chuyến có sẵn để ghép đoàn, hoặc để hệ thống mở chuyến mới."
+          initial={{
+            businessLine: businessLine === "INBOUND" ? "INBOUND" : "DOMESTIC",
+            adultCount: "2",
+            childCount: "0",
+            infantCount: "0",
+            focCount: "0",
+            currencyCode: "VND",
+            exchangeRate: "1",
+            depositRequiredOriginal: "0",
+          }}
+          fields={createFields}
+          onFieldChange={onCreateChange}
+          submitLabel="Tạo Booking"
+          onSubmit={createBooking}
+          onClose={() => setCreateOpen(false)}
+        />
+      )}
 
-      {/* Update Status Modal */}
-      <Modal
-        open={Boolean(statusModal)}
-        onClose={() => setStatusModal(null)}
-        title={`Cập nhật trạng thái — ${statusModal?.code ?? ""}`}
-        description="Mọi thay đổi trạng thái đều được ghi vào BookingStatusHistory. Hủy booking đã thu tiền sẽ tự động tạo yêu cầu Hoàn tiền."
-        size="md"
-      >
-        <form onSubmit={handleUpdateStatus} className="space-y-4">
-          {formError && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
-              {formError}
-            </div>
-          )}
-          <div>
-            <label className="mb-1 block text-xs font-medium">Trạng thái mới</label>
-            <Select value={newStatus} onChange={(e) => setNewStatus(e.target.value)}>
-              {BOOKING_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Lý do thay đổi *</label>
-            <Textarea
-              required
-              value={statusReason}
-              onChange={(e) => setStatusReason(e.target.value)}
-              placeholder="Ghi rõ lý do xác nhận, hoãn hoặc hủy tour..."
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={() => setStatusModal(null)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Đang lưu..." : "Cập nhật"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {statusModal && (
+        <FormDialog
+          title={`Cập nhật trạng thái ${statusModal.code}`}
+          description="Trạng thái thu tiền và vận hành do hệ thống tự cập nhật. Hủy Booking đã thu tiền sẽ tạo yêu cầu hoàn tiền."
+          initial={{ status: manualBookingTargets(statusModal.status)[0] }}
+          fields={[
+            {
+              name: "status",
+              label: "Trạng thái mới",
+              type: "select",
+              wide: true,
+              options: manualBookingTargets(statusModal.status).map((s) => ({
+                value: s,
+                label: BOOKING_STATUS_LABELS[s],
+              })),
+            },
+            { name: "reason", label: "Lý do thay đổi", type: "textarea", required: true },
+          ]}
+          submitLabel="Cập nhật"
+          onSubmit={updateStatus}
+          onClose={() => setStatusModal(null)}
+        />
+      )}
     </div>
   );
+}
+
+function cancelNotice(
+  code: string,
+  result: { ordersToCancel?: string[]; refundRequested?: boolean }
+): string | null {
+  const parts = [
+    result.refundRequested ? "Đã gửi yêu cầu hoàn tiền cho kế toán." : "",
+    result.ordersToCancel?.length
+      ? `Cần hủy với nhà cung cấp các đơn đã xác nhận: ${result.ordersToCancel.join(", ")}.`
+      : "",
+  ].filter(Boolean);
+  return parts.length > 0 ? `${code}: ${parts.join(" ")}` : null;
 }

@@ -2,97 +2,86 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Plus } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
+import { FormDialog, type FormValues } from "@/components/ui/form-dialog";
 import { ErrorState } from "@/components/ui/states";
+import { sendJson } from "@/lib/client-api";
+import { toOptions, VEHICLE_TYPES, withEmpty } from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd } from "@/lib/utils";
 
 interface VehicleRow {
   id: string;
   plateNumber: string;
-  vehicleType: string;
+  vehicleType: keyof typeof VEHICLE_TYPES;
   seatCapacity: number;
   ownership: string;
-  defaultDailyCostVnd: string;
+  supplierId: string | null;
+  defaultDailyCostVnd?: string;
   status: string;
-  supplier?: { name: string } | null;
-  _count: { assignments: number };
 }
 
+interface VehiclesResponse {
+  vehicles: VehicleRow[];
+  suppliers: Array<{ id: string; name: string }>;
+  permissions: Record<string, string>;
+}
+
+const STATUSES = { AVAILABLE: "Sẵn sàng", MAINTENANCE: "Bảo dưỡng", INACTIVE: "Ngừng hoạt động" };
+const OWNERSHIP = { SUPPLIER: "Xe thuê", OWNED: "Xe công ty" };
+
 export default function VehiclesPage() {
-  const [vehicles, setVehicles] = React.useState<VehicleRow[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [open, setOpen] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
-  const [form, setForm] = React.useState({
-    plateNumber: "",
-    vehicleType: "SEAT_29",
-    seatCapacity: "29",
-    ownership: "SUPPLIER",
-    defaultDailyCostVnd: "3200000",
-  });
+  const { data, loading, error, reload } = useApiData<VehiclesResponse>("/api/vehicles");
+  const [editing, setEditing] = React.useState<VehicleRow | "new" | null>(null);
+  const permissions = data?.permissions ?? {};
+  const row = editing === "new" ? null : editing;
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/vehicles", { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
-      setVehicles(json.vehicles ?? []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Lỗi tải phương tiện");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const res = await fetch("/api/vehicles", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      if (res.ok) {
-        setOpen(false);
-        load();
-      }
-    } finally {
-      setSaving(false);
-    }
+  async function save(values: FormValues) {
+    const body = { ...values, supplierId: values.supplierId || null };
+    if (row) await sendJson("PATCH", `/api/vehicles/${row.id}`, body);
+    else await sendJson("POST", "/api/vehicles", body);
+    reload();
   }
 
   const columns: ColumnDef<VehicleRow>[] = [
     { accessorKey: "plateNumber", header: "Biển số xe" },
-    { accessorKey: "vehicleType", header: "Loại xe" },
+    { id: "type", header: "Loại xe", accessorFn: (v) => VEHICLE_TYPES[v.vehicleType] },
+    { id: "seats", header: "Sức chứa", accessorFn: (v) => `${v.seatCapacity} chỗ` },
     {
-      accessorKey: "seatCapacity",
-      header: "Sức chứa",
-      cell: ({ row }) => `${row.original.seatCapacity} chỗ`,
+      id: "ownership",
+      header: "Sở hữu",
+      accessorFn: (v) => OWNERSHIP[v.ownership as keyof typeof OWNERSHIP] ?? v.ownership,
     },
-    { accessorKey: "ownership", header: "Sở hữu" },
     {
       accessorKey: "defaultDailyCostVnd",
       header: "Chi phí / ngày",
-      cell: ({ row }) => formatCompactVnd(Number(row.original.defaultDailyCostVnd)),
+      cell: ({ row: r }) =>
+        r.original.defaultDailyCostVnd === undefined
+          ? "—"
+          : formatCompactVnd(Number(r.original.defaultDailyCostVnd)),
     },
     {
       accessorKey: "status",
       header: "Trạng thái",
-      cell: ({ row }) => <Badge variant="success">{row.original.status}</Badge>,
+      cell: ({ row: r }) => (
+        <Badge variant={r.original.status === "AVAILABLE" ? "success" : "warning"}>
+          {STATUSES[r.original.status as keyof typeof STATUSES] ?? r.original.status}
+        </Badge>
+      ),
+    },
+    {
+      id: "actions",
+      header: "",
+      cell: ({ row: r }) =>
+        permissions["vehicles:edit"] ? (
+          <Button variant="ghost" size="sm" onClick={() => setEditing(r.original)}>
+            <Pencil className="h-3.5 w-3.5" />
+            Sửa
+          </Button>
+        ) : null,
     },
   ];
 
@@ -105,61 +94,71 @@ export default function VehiclesPage() {
             Kiểm soát sức chứa, chống trùng lịch điều phối và chi phí vận chuyển
           </p>
         </div>
-        <Button onClick={() => setOpen(true)}>
-          <Plus className="h-4 w-4" />
-          Thêm Phương tiện
-        </Button>
+        {permissions["vehicles:create"] && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus className="h-4 w-4" />
+            Thêm Phương tiện
+          </Button>
+        )}
       </div>
 
       {error ? (
-        <ErrorState message={error} onRetry={load} />
+        <ErrorState message={error} onRetry={reload} />
       ) : (
-        <DataTable columns={columns} data={vehicles} isLoading={loading} />
+        <DataTable columns={columns} data={data?.vehicles ?? []} isLoading={loading} />
       )}
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Thêm Phương tiện mới" size="md">
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <Input
-            required
-            placeholder="Biển số xe (VD: 29B-123.45) *"
-            value={form.plateNumber}
-            onChange={(e) => setForm({ ...form, plateNumber: e.target.value })}
-          />
-          <Select
-            value={form.vehicleType}
-            onChange={(e) => setForm({ ...form, vehicleType: e.target.value })}
-          >
-            <option value="SEAT_4">Xe 4 chỗ</option>
-            <option value="SEAT_7">Xe 7 chỗ</option>
-            <option value="SEAT_16">Xe 16 chỗ</option>
-            <option value="SEAT_29">Xe 29 chỗ</option>
-            <option value="SEAT_35">Xe 35 chỗ</option>
-            <option value="SEAT_45">Xe 45 chỗ</option>
-            <option value="LIMOUSINE">Limousine</option>
-          </Select>
-          <Input
-            type="number"
-            required
-            placeholder="Số chỗ ngồi"
-            value={form.seatCapacity}
-            onChange={(e) => setForm({ ...form, seatCapacity: e.target.value })}
-          />
-          <Input
-            type="number"
-            placeholder="Chi phí mặc định / ngày (VND)"
-            value={form.defaultDailyCostVnd}
-            onChange={(e) => setForm({ ...form, defaultDailyCostVnd: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Lưu xe
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {editing && (
+        <FormDialog
+          title={row ? `Sửa xe ${row.plateNumber}` : "Thêm Phương tiện mới"}
+          initial={{
+            plateNumber: "",
+            vehicleType: row?.vehicleType ?? "SEAT_29",
+            seatCapacity: String(row?.seatCapacity ?? 29),
+            ownership: row?.ownership ?? "SUPPLIER",
+            supplierId: row?.supplierId ?? "",
+            defaultDailyCostVnd: String(Number(row?.defaultDailyCostVnd ?? 3200000)),
+            status: row?.status ?? "AVAILABLE",
+          }}
+          fields={[
+            ...(row
+              ? []
+              : [
+                  {
+                    name: "plateNumber",
+                    label: "Biển số xe",
+                    required: true,
+                    placeholder: "29B-123.45",
+                  },
+                ]),
+            { name: "vehicleType", label: "Loại xe", type: "select", options: toOptions(VEHICLE_TYPES) },
+            { name: "seatCapacity", label: "Số chỗ ngồi", type: "number", required: true, min: 4 },
+            { name: "defaultDailyCostVnd", label: "Chi phí / ngày (VND)", type: "number" },
+            { name: "ownership", label: "Sở hữu", type: "select", options: toOptions(OWNERSHIP) },
+            {
+              name: "supplierId",
+              label: "Nhà xe",
+              type: "select",
+              options: withEmpty(
+                "-- Không chọn --",
+                (data?.suppliers ?? []).map((s) => ({ value: s.id, label: s.name }))
+              ),
+            },
+            ...(row
+              ? [
+                  {
+                    name: "status",
+                    label: "Trạng thái",
+                    type: "select" as const,
+                    options: toOptions(STATUSES),
+                  },
+                ]
+              : []),
+          ]}
+          onSubmit={save}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
   );
 }

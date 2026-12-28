@@ -1,16 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { Lock, Plus, Shield, ShieldAlert, Trash2, Unlock, Users } from "lucide-react";
+import { KeyRound, Lock, Plus, Shield, ShieldAlert, Trash2, Unlock, Users } from "lucide-react";
 import type { DataScope, RoleCode } from "@prisma/client";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
+import { FormDialog } from "@/components/ui/form-dialog";
 import { ErrorState, Skeleton } from "@/components/ui/states";
 import { ROLE_LABELS, type ActionKey, type ModuleKey } from "@/lib/auth/rbac";
+import { PASSWORD_RULE } from "@/lib/auth/password-rule";
+import { sendJson } from "@/lib/client-api";
+import { withEmpty } from "@/lib/form-options";
 
 const ALL_MODULES: ModuleKey[] = [
   "dashboard",
@@ -71,10 +73,12 @@ interface AuditLogItem {
 export function SecurityControlCenter({
   canEdit,
   canDelete,
+  isSuperAdmin,
   currentUserId,
 }: {
   canEdit: boolean;
   canDelete: boolean;
+  isSuperAdmin: boolean;
   currentUserId: string;
 }) {
   const [tab, setTab] = React.useState<"users" | "roles" | "audit">("users");
@@ -87,17 +91,8 @@ export function SecurityControlCenter({
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [createOpen, setCreateOpen] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
+  const [resetTarget, setResetTarget] = React.useState<UserItem | null>(null);
   const [message, setMessage] = React.useState<string | null>(null);
-
-  const [newUser, setNewUser] = React.useState({
-    email: "",
-    password: "",
-    fullName: "",
-    roleId: "",
-    departmentId: "",
-    position: "",
-  });
 
   const loadAll = React.useCallback(async () => {
     setLoading(true);
@@ -117,47 +112,16 @@ export function SecurityControlCenter({
       if (!selectedRoleId && rJson.roles?.length > 0) {
         setSelectedRoleId(rJson.roles[0].id);
       }
-      if (!newUser.roleId && uJson.roles?.length > 0) {
-        setNewUser((p) => ({
-          ...p,
-          roleId: uJson.roles[0].id,
-          departmentId: uJson.departments?.[0]?.id ?? "",
-        }));
-      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Lỗi tải cấu hình bảo mật");
     } finally {
       setLoading(false);
     }
-  }, [auditFilter, selectedRoleId, newUser.roleId]);
+  }, [auditFilter, selectedRoleId]);
 
   React.useEffect(() => {
     loadAll();
   }, [loadAll]);
-
-  async function handleCreateUser(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    setMessage(null);
-    try {
-      const res = await fetch("/api/settings/users", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newUser),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        alert(json.error || "Không thể tạo tài khoản");
-        return;
-      }
-      setCreateOpen(false);
-      setNewUser((p) => ({ ...p, email: "", password: "", fullName: "", position: "" }));
-      setMessage("Đã tạo tài khoản mới và ghi nhận vào Audit Log.");
-      loadAll();
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function handleUpdateUser(userId: string, patch: { roleId?: string; isActive?: boolean }) {
     const res = await fetch("/api/settings/users", {
@@ -265,7 +229,7 @@ export function SecurityControlCenter({
             Phân quyền 3 lớp (PostgreSQL Triggers + Backend API DataScope + Giao diện) áp dụng tức thời cho 9 vai trò
           </p>
         </div>
-        {canEdit && (
+        {isSuperAdmin && (
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" />
             Tạo tài khoản nhân viên
@@ -392,6 +356,12 @@ export function SecurityControlCenter({
                               </>
                             )}
                           </Button>
+                          {isSuperAdmin && u.id !== currentUserId && (
+                            <Button size="sm" variant="outline" onClick={() => setResetTarget(u)}>
+                              <KeyRound className="h-3.5 w-3.5" />
+                              Đặt lại mật khẩu
+                            </Button>
+                          )}
                           {canDelete && u.id !== currentUserId && (
                             <Button
                               size="sm"
@@ -577,65 +547,76 @@ export function SecurityControlCenter({
         </Card>
       )}
 
-      {/* Create User Modal */}
-      <Modal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        title="Tạo tài khoản nhân viên mới"
-        size="md"
-      >
-        <form onSubmit={handleCreateUser} className="space-y-3">
-          <Input
-            required
-            placeholder="Họ và tên *"
-            value={newUser.fullName}
-            onChange={(e) => setNewUser({ ...newUser, fullName: e.target.value })}
-          />
-          <Input
-            required
-            type="email"
-            placeholder="Email đăng nhập *"
-            value={newUser.email}
-            onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
-          />
-          <Input
-            required
-            type="password"
-            minLength={8}
-            placeholder="Mật khẩu (tối thiểu 8 ký tự) *"
-            value={newUser.password}
-            onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-          />
-          <Select
-            value={newUser.roleId}
-            onChange={(e) => setNewUser({ ...newUser, roleId: e.target.value })}
-          >
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {ROLE_LABELS[r.code] || r.name}
-              </option>
-            ))}
-          </Select>
-          <Select
-            value={newUser.departmentId}
-            onChange={(e) => setNewUser({ ...newUser, departmentId: e.target.value })}
-          >
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </Select>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Đang tạo..." : "Tạo tài khoản"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {createOpen && (
+        <FormDialog
+          title="Tạo tài khoản nhân viên mới"
+          fields={[
+            { name: "fullName", label: "Họ và tên", required: true },
+            { name: "email", label: "Email đăng nhập", type: "email", required: true },
+            {
+              name: "password",
+              label: "Mật khẩu ban đầu",
+              type: "password",
+              required: true,
+              hint: PASSWORD_RULE,
+            },
+            { name: "position", label: "Chức danh" },
+            {
+              name: "roleId",
+              label: "Vai trò",
+              type: "select",
+              required: true,
+              options: withEmpty(
+                "-- Chọn vai trò --",
+                roles.map((r) => ({ value: r.id, label: ROLE_LABELS[r.code] || r.name }))
+              ),
+            },
+            {
+              name: "departmentId",
+              label: "Phòng ban",
+              type: "select",
+              required: true,
+              options: withEmpty(
+                "-- Chọn phòng ban --",
+                departments.map((d) => ({ value: d.id, label: d.name }))
+              ),
+            },
+          ]}
+          submitLabel="Tạo tài khoản"
+          onSubmit={async (values) => {
+            await sendJson("POST", "/api/settings/users", values);
+            setMessage("Đã tạo tài khoản mới và ghi nhận vào Audit Log.");
+            loadAll();
+          }}
+          onClose={() => setCreateOpen(false)}
+        />
+      )}
+
+      {resetTarget && (
+        <FormDialog
+          title={`Đặt lại mật khẩu: ${resetTarget.email}`}
+          description="Người này sẽ bị đăng xuất khỏi mọi thiết bị và phải dùng mật khẩu mới."
+          fields={[
+            {
+              name: "newPassword",
+              label: "Mật khẩu mới",
+              type: "password",
+              required: true,
+              wide: true,
+              hint: PASSWORD_RULE,
+            },
+          ]}
+          submitLabel="Đặt lại mật khẩu"
+          onSubmit={async (values) => {
+            await sendJson("POST", "/api/settings/users/reset-password", {
+              userId: resetTarget.id,
+              ...values,
+            });
+            setMessage(`Đã đặt lại mật khẩu cho ${resetTarget.email}.`);
+          }}
+          onClose={() => setResetTarget(null)}
+        />
+      )}
     </div>
   );
 }

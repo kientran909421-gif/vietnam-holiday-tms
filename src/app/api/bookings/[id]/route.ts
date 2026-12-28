@@ -157,6 +157,7 @@ export async function GET(
           actualCostVnd !== null ? Number(booking.totalAmountVnd) - actualCostVnd : null,
       },
       permissions: auth.permissionMap,
+      role: auth.session.role,
     });
   } catch (error) {
     return toErrorResponse("[GET /api/bookings/:id]", error, "Không thể tải chi tiết Booking.");

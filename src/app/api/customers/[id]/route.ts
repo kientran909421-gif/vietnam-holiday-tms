@@ -7,11 +7,10 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { ApiError, toErrorResponse } from "@/lib/api-error";
 import { parseBody } from "@/lib/validation";
-import { emptyToNull } from "@/lib/record-schemas";
+import { emptyToNull, patchSchemaOf } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
 
-const patchSchema = createCustomerSchema
-  .partial()
+const patchSchema = patchSchemaOf(createCustomerSchema)
   .extend({ assignedSalesId: z.string().uuid().optional() });
 
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {

@@ -8,6 +8,7 @@ import {
   Compass,
   CreditCard,
   FileSpreadsheet,
+  Pencil,
   Plus,
   UserPlus,
   Users,
@@ -16,10 +17,17 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
+import { FormDialog } from "@/components/ui/form-dialog";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/states";
+import { sendJson, todayVn } from "@/lib/client-api";
+import {
+  BOOKING_STATUS_LABELS,
+  PAYMENT_METHODS,
+  PAYMENT_TYPES,
+  REFUND_STATUS_LABELS,
+  toOptions,
+} from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd, formatCurrency } from "@/lib/utils";
 
 interface BookingDetailResponse {
@@ -31,6 +39,8 @@ interface BookingDetailResponse {
     returnDate: string;
     adultCount: number;
     childCount: number;
+    infantCount: number;
+    depositRequiredOriginal: string;
     focCount: number;
     totalPax: number;
     currencyCode: string;
@@ -68,6 +78,14 @@ interface BookingDetailResponse {
       vndAmount: string;
       paymentDate: string;
       paymentMethod: string;
+      status: string;
+    }>;
+    refunds: Array<{
+      id: string;
+      refundNo: string;
+      originalAmount: string;
+      currencyCode: string;
+      status: string;
     }>;
     statusHistory: Array<{
       id: string;
@@ -103,119 +121,37 @@ interface BookingDetailResponse {
     actualProfitVnd: number | null;
   };
   permissions: Record<string, string>;
+  role: string;
 }
 
 export function BookingDetailView({ bookingId }: { bookingId: string }) {
-  const [data, setData] = React.useState<BookingDetailResponse | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [paxOpen, setPaxOpen] = React.useState(false);
-  const [payOpen, setPayOpen] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
-
-  const [paxForm, setPaxForm] = React.useState({
-    fullName: "",
-    passportName: "",
-    passengerType: "ADULT",
-    nationality: "",
-    idCardOrPassport: "",
-    visaStatus: "",
-    dietaryNotes: "",
-    pickupPoint: "",
-    roomType: "DBL",
-  });
-
-  const [payForm, setPayForm] = React.useState({
-    paymentType: "DEPOSIT",
-    paymentMethod: "BANK_TRANSFER",
-    originalAmount: "",
-    exchangeRate: "1",
-    paymentDate: new Date().toISOString().slice(0, 10),
-    referenceNo: "",
-  });
-
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/bookings/${bookingId}`, { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Không thể tải chi tiết Booking");
-      setData(json);
-      setPayForm((p) => ({
-        ...p,
-        originalAmount: String(json.booking.balanceDueOriginal ?? ""),
-        exchangeRate: String(json.booking.exchangeRate ?? "1"),
-      }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Lỗi tải Booking");
-    } finally {
-      setLoading(false);
-    }
-  }, [bookingId]);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleAddPassenger(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const res = await fetch(`/api/bookings/${bookingId}/passengers`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(paxForm),
-      });
-      if (res.ok) {
-        setPaxOpen(false);
-        setPaxForm({
-          fullName: "",
-          passportName: "",
-          passengerType: "ADULT",
-          nationality: "",
-          idCardOrPassport: "",
-          visaStatus: "",
-          dietaryNotes: "",
-          pickupPoint: "",
-          roomType: "DBL",
-        });
-        load();
-      }
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleRecordPayment(e: React.FormEvent) {
-    e.preventDefault();
-    if (!data) return;
-    setSaving(true);
-    try {
-      const res = await fetch("/api/finance/payments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          bookingId: data.booking.id,
-          currencyCode: data.booking.currencyCode,
-          ...payForm,
-        }),
-      });
-      if (res.ok) {
-        setPayOpen(false);
-        load();
-      }
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { data, loading, error, reload } = useApiData<BookingDetailResponse>(
+    `/api/bookings/${bookingId}`
+  );
+  const [dialog, setDialog] = React.useState<"passenger" | "payment" | "edit" | "refund" | null>(null);
+  const [voiding, setVoiding] = React.useState<{ id: string; receiptNo: string } | null>(null);
 
   if (loading) return <Skeleton className="h-72 w-full" />;
-  if (error || !data) return <ErrorState message={error || "Không tìm thấy Booking"} onRetry={load} />;
+  if (error || !data)
+    return <ErrorState message={error || "Không tìm thấy Booking"} onRetry={reload} />;
 
   const { booking, financialSummary, permissions } = data;
-  const canEditBooking = Boolean(permissions["bookings:edit"]);
-  const canCreatePayment = Boolean(permissions["finance:create"]);
+  const editable = ["NEW", "PENDING", "QUOTATION_SENT", "CONFIRMED", "PARTIALLY_PAID", "FULLY_PAID"];
+  const canEditBooking = Boolean(permissions["bookings:edit"]) && editable.includes(booking.status);
+  const currency = booking.currencyCode;
+  const canRequestRefund =
+    booking.status === "CANCELLED" &&
+    Number(booking.paidAmountOriginal) > 0 &&
+    !booking.refunds.some((r) => r.status !== "REJECTED") &&
+    Boolean(permissions["finance:approve"]) &&
+    ["SUPER_ADMIN", "DIRECTOR", "ACCOUNTANT"].includes(data.role);
+  const close = () => setDialog(null);
+  const isCashier = ["SUPER_ADMIN", "ACCOUNTANT"].includes(data.role);
+  const canCreatePayment =
+    isCashier &&
+    Boolean(permissions["finance:create"]) &&
+    !["CANCELLED", "REFUNDED"].includes(booking.status);
+  const canVoidPayment = isCashier && Boolean(permissions["finance:edit"]);
   const hasGuideAndVehicle =
     (booking.departure?.guideAssignments.length ?? 0) > 0 &&
     (booking.departure?.vehicleAssignments.length ?? 0) > 0;
@@ -275,7 +211,7 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
               <Badge variant={booking.businessLine === "INBOUND" ? "accent" : "secondary"}>
                 {booking.businessLine}
               </Badge>
-              <Badge variant="outline">{booking.status}</Badge>
+              <Badge variant="outline">{BOOKING_STATUS_LABELS[booking.status] ?? booking.status}</Badge>
             </div>
             <p className="text-xs text-muted-foreground">
               {booking.tour.name} • {booking.departureDate.slice(0, 10)} →{" "}
@@ -285,14 +221,25 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {canRequestRefund && (
+            <Button variant="outline" onClick={() => setDialog("refund")}>
+              Lập yêu cầu hoàn tiền
+            </Button>
+          )}
           {canEditBooking && (
-            <Button variant="outline" onClick={() => setPaxOpen(true)}>
+            <Button variant="outline" onClick={() => setDialog("edit")}>
+              <Pencil className="h-4 w-4" />
+              Sửa Booking
+            </Button>
+          )}
+          {canEditBooking && (
+            <Button variant="outline" onClick={() => setDialog("passenger")}>
               <UserPlus className="h-4 w-4" />
               Thêm hành khách
             </Button>
           )}
           {canCreatePayment && Number(booking.balanceDueOriginal) > 0 && (
-            <Button variant="accent" onClick={() => setPayOpen(true)}>
+            <Button variant="accent" onClick={() => setDialog("payment")}>
               <CreditCard className="h-4 w-4" />
               Thu tiền nhanh
             </Button>
@@ -346,7 +293,7 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                 </CardDescription>
               </div>
               {canEditBooking && (
-                <Button size="sm" variant="outline" onClick={() => setPaxOpen(true)}>
+                <Button size="sm" variant="outline" onClick={() => setDialog("passenger")}>
                   <Plus className="h-3.5 w-3.5" />
                   Thêm khách
                 </Button>
@@ -394,15 +341,16 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                 <div className="rounded border p-3">
                   <p className="text-muted-foreground">Hướng dẫn viên</p>
                   <p className="mt-1 font-semibold">
-                    {booking.departure?.guideAssignments[0]?.guide.fullName || "Chưa phân công"}
+                    {booking.departure?.guideAssignments.map((a) => a.guide.fullName).join(", ") ||
+                      "Chưa phân công"}
                   </p>
                 </div>
                 <div className="rounded border p-3">
                   <p className="text-muted-foreground">Phương tiện</p>
                   <p className="mt-1 font-semibold">
-                    {booking.departure?.vehicleAssignments[0]
-                      ? `${booking.departure.vehicleAssignments[0].vehicle.plateNumber} (${booking.departure.vehicleAssignments[0].vehicle.seatCapacity} chỗ)`
-                      : "Chưa phân công"}
+                    {booking.departure?.vehicleAssignments
+                      .map((a) => `${a.vehicle.plateNumber} (${a.vehicle.seatCapacity} chỗ)`)
+                      .join(", ") || "Chưa phân công"}
                   </p>
                 </div>
               </div>
@@ -486,8 +434,43 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                       <span>
                         {p.receiptNo} ({p.paymentDate.slice(0, 10)})
                       </span>
-                      <span className="font-semibold text-success">
-                        {formatCurrency(Number(p.originalAmount), p.currencyCode)}
+                      <span className="flex items-center gap-2">
+                        <span
+                          className={
+                            p.status === "VOIDED"
+                              ? "text-muted-foreground line-through"
+                              : "font-semibold text-success"
+                          }
+                        >
+                          {formatCurrency(Number(p.originalAmount), p.currencyCode)}
+                        </span>
+                        {p.status === "VOIDED" ? (
+                          <Badge variant="destructive">Đã hủy</Badge>
+                        ) : (
+                          canVoidPayment && (
+                            <button
+                              type="button"
+                              className="text-destructive hover:underline"
+                              onClick={() => setVoiding(p)}
+                            >
+                              Hủy phiếu
+                            </button>
+                          )
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {booking.refunds.length > 0 && (
+                <div className="space-y-1.5 pt-2">
+                  <p className="font-semibold text-muted-foreground">Hoàn tiền:</p>
+                  {booking.refunds.map((r) => (
+                    <div key={r.id} className="flex justify-between rounded border px-2.5 py-2">
+                      <span>{r.refundNo}</span>
+                      <span className="flex items-center gap-2">
+                        {formatCurrency(Number(r.originalAmount), r.currencyCode)}
+                        <Badge variant="outline">{REFUND_STATUS_LABELS[r.status]}</Badge>
                       </span>
                     </div>
                   ))}
@@ -504,8 +487,10 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
               {booking.statusHistory.map((h) => (
                 <div key={h.id} className="py-2">
                   <p className="font-medium">
-                    {h.fromStatus ? `${h.fromStatus} → ` : ""}
-                    {h.toStatus}
+                    {h.fromStatus && h.fromStatus !== h.toStatus
+                      ? `${BOOKING_STATUS_LABELS[h.fromStatus]} → `
+                      : ""}
+                    {BOOKING_STATUS_LABELS[h.toStatus]}
                   </p>
                   <p className="text-muted-foreground">
                     {h.reason || "—"} • {h.changedBy.email}
@@ -517,142 +502,184 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
         </div>
       </div>
 
-      {/* Add Passenger Modal */}
-      <Modal
-        open={paxOpen}
-        onClose={() => setPaxOpen(false)}
-        title={`Thêm Hành khách — ${booking.code}`}
-        description="Thông tin nhập 1 lần sẽ tự động hiển thị trên Operation Sheet & Rooming List."
-        size="md"
-      >
-        <form onSubmit={handleAddPassenger} className="space-y-3">
-          <Input
-            required
-            placeholder="Họ và tên *"
-            value={paxForm.fullName}
-            onChange={(e) => setPaxForm({ ...paxForm, fullName: e.target.value })}
-          />
-          {booking.businessLine === "INBOUND" && (
-            <Input
-              placeholder="Họ tên trên Hộ chiếu (VD: KIM MIN JUN)"
-              value={paxForm.passportName}
-              onChange={(e) => setPaxForm({ ...paxForm, passportName: e.target.value })}
-            />
-          )}
-          <div className="grid grid-cols-2 gap-2">
-            <Select
-              value={paxForm.passengerType}
-              onChange={(e) => setPaxForm({ ...paxForm, passengerType: e.target.value })}
-            >
-              <option value="ADULT">Người lớn (ADULT)</option>
-              <option value="CHILD">Trẻ em (CHILD)</option>
-              <option value="INFANT">Em bé (INFANT)</option>
-              <option value="FOC">Miễn phí (FOC)</option>
-            </Select>
-            <Select
-              value={paxForm.roomType}
-              onChange={(e) => setPaxForm({ ...paxForm, roomType: e.target.value })}
-            >
-              <option value="DBL">Phòng Đôi (DBL)</option>
-              <option value="TWN">Phòng 2 Giường (TWN)</option>
-              <option value="SGL">Phòng Đơn (SGL)</option>
-              <option value="TRP">Phòng Ba (TRP)</option>
-              <option value="FAMILY">Phòng Gia đình</option>
-            </Select>
-          </div>
-          <Input
-            placeholder={
-              booking.businessLine === "INBOUND" ? "Số Hộ chiếu (Passport No)" : "Số CCCD / CMND"
-            }
-            value={paxForm.idCardOrPassport}
-            onChange={(e) => setPaxForm({ ...paxForm, idCardOrPassport: e.target.value })}
-          />
-          {booking.businessLine === "INBOUND" ? (
-            <Input
-              placeholder="Quốc tịch & Tình trạng Visa (VD: South Korea - eVisa OK)"
-              value={paxForm.nationality}
-              onChange={(e) => setPaxForm({ ...paxForm, nationality: e.target.value })}
-            />
-          ) : (
-            <Input
-              placeholder="Điểm đón khách (VD: Nhà Hát Lớn Hà Nội)"
-              value={paxForm.pickupPoint}
-              onChange={(e) => setPaxForm({ ...paxForm, pickupPoint: e.target.value })}
-            />
-          )}
-          <Input
-            placeholder="Yêu cầu ăn uống / Dị ứng (Halal, Chay...)"
-            value={paxForm.dietaryNotes}
-            onChange={(e) => setPaxForm({ ...paxForm, dietaryNotes: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setPaxOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Lưu hành khách
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {dialog === "passenger" && (
+        <FormDialog
+          title={`Thêm hành khách: ${booking.code}`}
+          description="Thông tin nhập 1 lần sẽ hiển thị trên Operation Sheet và Rooming List."
+          initial={{ passengerType: "ADULT", roomType: "DBL" }}
+          fields={[
+            { name: "fullName", label: "Họ và tên", required: true },
+            {
+              name: "passengerType",
+              label: "Loại khách",
+              type: "select",
+              options: toOptions({
+                ADULT: "Người lớn",
+                CHILD: "Trẻ em",
+                INFANT: "Em bé",
+                FOC: "Miễn phí (FOC)",
+              }),
+            },
+            ...(booking.businessLine === "INBOUND"
+              ? [
+                  {
+                    name: "passportName",
+                    label: "Họ tên trên hộ chiếu",
+                    placeholder: "KIM MIN JUN",
+                  },
+                  { name: "nationality", label: "Quốc tịch" },
+                  { name: "visaStatus", label: "Tình trạng visa" },
+                ]
+              : [{ name: "pickupPoint", label: "Điểm đón khách" }]),
+            {
+              name: "idCardOrPassport",
+              label: booking.businessLine === "INBOUND" ? "Số hộ chiếu" : "Số CCCD",
+            },
+            {
+              name: "roomType",
+              label: "Loại phòng",
+              type: "select",
+              options: toOptions({
+                DBL: "Phòng đôi (DBL)",
+                TWN: "Phòng 2 giường (TWN)",
+                SGL: "Phòng đơn (SGL)",
+                TRP: "Phòng ba (TRP)",
+                FAMILY: "Phòng gia đình",
+              }),
+            },
+            { name: "dietaryNotes", label: "Yêu cầu ăn uống / dị ứng" },
+          ]}
+          submitLabel="Lưu hành khách"
+          onSubmit={async (values) => {
+            await sendJson("POST", `/api/bookings/${bookingId}/passengers`, values);
+            reload();
+          }}
+          onClose={close}
+        />
+      )}
 
-      {/* Quick Payment Modal (Pre-filled — Zero Re-entry) */}
-      <Modal
-        open={payOpen}
-        onClose={() => setPayOpen(false)}
-        title={`Ghi nhận Phiếu thu — ${booking.code}`}
-        description="Tự động điền đồng tiền & tỷ giá từ Booking; cập nhật công nợ AR trong ACID transaction."
-        size="md"
-      >
-        <form onSubmit={handleRecordPayment} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2">
-            <Input
-              required
-              type="number"
-              step="0.01"
-              placeholder={`Số tiền (${booking.currencyCode})`}
-              value={payForm.originalAmount}
-              onChange={(e) => setPayForm({ ...payForm, originalAmount: e.target.value })}
-            />
-            <Input
-              required
-              type="number"
-              step="0.01"
-              placeholder="Tỷ giá thực thu"
-              value={payForm.exchangeRate}
-              onChange={(e) => setPayForm({ ...payForm, exchangeRate: e.target.value })}
-            />
-          </div>
-          <Select
-            value={payForm.paymentMethod}
-            onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value })}
-          >
-            <option value="BANK_TRANSFER">Chuyển khoản ngân hàng</option>
-            <option value="CASH">Tiền mặt</option>
-            <option value="CARD">Thẻ</option>
-            <option value="ONLINE">Cổng thanh toán</option>
-          </Select>
-          <Input
-            type="date"
-            required
-            value={payForm.paymentDate}
-            onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })}
-          />
-          <Input
-            placeholder="Mã giao dịch / Số UNC ngân hàng"
-            value={payForm.referenceNo}
-            onChange={(e) => setPayForm({ ...payForm, referenceNo: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setPayOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Xác nhận thu tiền
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {dialog === "payment" && (
+        <FormDialog
+          title={`Ghi nhận phiếu thu: ${booking.code}`}
+          initial={{
+            originalAmount: String(Number(booking.balanceDueOriginal)),
+            exchangeRate: String(Number(booking.exchangeRate)),
+            paymentType: Number(booking.paidAmountOriginal) > 0 ? "FINAL" : "DEPOSIT",
+            paymentMethod: "BANK_TRANSFER",
+            paymentDate: todayVn(),
+          }}
+          fields={[
+            { name: "originalAmount", label: `Số tiền thu (${currency})`, type: "number", required: true },
+            ...(currency === "VND"
+              ? []
+              : [
+                  {
+                    name: "exchangeRate",
+                    label: "Tỷ giá thực thu",
+                    type: "number" as const,
+                    required: true,
+                  },
+                ]),
+            {
+              name: "paymentType",
+              label: "Loại thu",
+              type: "select",
+              options: toOptions(PAYMENT_TYPES),
+            },
+            {
+              name: "paymentMethod",
+              label: "Hình thức",
+              type: "select",
+              options: toOptions(PAYMENT_METHODS),
+            },
+            { name: "paymentDate", label: "Ngày thu", type: "date", required: true },
+            { name: "referenceNo", label: "Mã giao dịch / số UNC" },
+          ]}
+          submitLabel="Xác nhận thu tiền"
+          onSubmit={async (values, idempotencyKey) => {
+            await sendJson("POST", "/api/finance/payments", {
+              ...values,
+              bookingId,
+              currencyCode: currency,
+              idempotencyKey,
+            });
+            reload();
+          }}
+          onClose={close}
+        />
+      )}
+
+      {dialog === "edit" && (
+        <FormDialog
+          title={`Sửa Booking ${booking.code}`}
+          description="Số chỗ trên chuyến và công nợ được tính lại theo thay đổi này."
+          initial={{
+            adultCount: String(booking.adultCount),
+            childCount: String(booking.childCount),
+            infantCount: String(booking.infantCount),
+            focCount: String(booking.focCount),
+            departureDate: booking.departureDate.slice(0, 10),
+            returnDate: booking.returnDate.slice(0, 10),
+            totalAmountOriginal: String(Number(booking.totalAmountOriginal)),
+            depositRequiredOriginal: String(Number(booking.depositRequiredOriginal)),
+            specialRequests: booking.specialRequests ?? "",
+          }}
+          fields={[
+            { name: "adultCount", label: "Người lớn", type: "number", min: 1, required: true },
+            { name: "childCount", label: "Trẻ em", type: "number", required: true },
+            { name: "infantCount", label: "Em bé", type: "number", required: true },
+            { name: "focCount", label: "Miễn phí (FOC)", type: "number", required: true },
+            { name: "departureDate", label: "Ngày khởi hành", type: "date", required: true },
+            { name: "returnDate", label: "Ngày kết thúc", type: "date", required: true },
+            {
+              name: "totalAmountOriginal",
+              label: `Tổng giá trị (${currency})`,
+              type: "number",
+              required: true,
+            },
+            {
+              name: "depositRequiredOriginal",
+              label: `Tiền cọc yêu cầu (${currency})`,
+              type: "number",
+              required: true,
+            },
+            { name: "specialRequests", label: "Yêu cầu đặc biệt", type: "textarea" },
+            { name: "reason", label: "Lý do thay đổi", required: true, wide: true },
+          ]}
+          onSubmit={async (values) => {
+            await sendJson("PATCH", `/api/bookings/${bookingId}`, values);
+            reload();
+          }}
+          onClose={close}
+        />
+      )}
+
+      {dialog === "refund" && (
+        <FormDialog
+          title={`Yêu cầu hoàn tiền: ${booking.code}`}
+          fields={[{ name: "reason", label: "Lý do", type: "textarea", required: true }]}
+          submitLabel="Gửi yêu cầu"
+          onSubmit={async (values) => {
+            await sendJson("POST", "/api/finance/refunds", { ...values, bookingId });
+            reload();
+          }}
+          onClose={close}
+        />
+      )}
+
+      {voiding && (
+        <FormDialog
+          title={`Hủy phiếu thu ${voiding.receiptNo}`}
+          description="Chỉ dùng khi phiếu thu nhập sai. Công nợ của khách sẽ được cộng lại."
+          fields={[{ name: "reason", label: "Lý do hủy", type: "textarea", required: true }]}
+          submitLabel="Hủy phiếu thu"
+          onSubmit={async (values) => {
+            await sendJson("POST", `/api/finance/payments/${voiding.id}/void`, values);
+            reload();
+          }}
+          onClose={() => setVoiding(null)}
+        />
+      )}
     </div>
   );
 }

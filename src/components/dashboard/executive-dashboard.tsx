@@ -28,6 +28,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/states";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd, formatNumber } from "@/lib/utils";
 
 interface DashboardResponse {
@@ -35,7 +36,8 @@ interface DashboardResponse {
     totalRevenue: number;
     domesticRevenue: number;
     inboundRevenue: number;
-    totalCost: number | null;
+    plannedCost: number | null;
+    actualCost: number | null;
     estimatedProfit: number | null;
     actualProfit: number | null;
     totalBookings: number;
@@ -43,7 +45,7 @@ interface DashboardResponse {
     operatingTours: number;
     upcomingTours: number;
     customerReceivables: number;
-    supplierPayables: number;
+    supplierPayables: number | null;
   };
   revenueByBusinessLine: Array<{ name: string; revenue: number }>;
   alerts: Array<{
@@ -60,37 +62,10 @@ export function ExecutiveDashboard() {
   const { businessLine } = useBusinessLine();
   const [fromDate, setFromDate] = React.useState("");
   const [toDate, setToDate] = React.useState("");
-  const [data, setData] = React.useState<DashboardResponse | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-
-  const loadDashboard = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const params = new URLSearchParams({ businessLine });
-      if (fromDate) params.set("from", fromDate);
-      if (toDate) params.set("to", toDate);
-
-      const res = await fetch(`/api/dashboard?${params.toString()}`, {
-        cache: "no-store",
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error || "Không thể tải dữ liệu bảng điều khiển.");
-        return;
-      }
-      setData(json);
-    } catch {
-      setError("Lỗi kết nối tới máy chủ API.");
-    } finally {
-      setLoading(false);
-    }
-  }, [businessLine, fromDate, toDate]);
-
-  React.useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+  const params = new URLSearchParams({ businessLine });
+  if (fromDate) params.set("from", fromDate);
+  if (toDate) params.set("to", toDate);
+  const { data, loading, error, reload } = useApiData<DashboardResponse>(`/api/dashboard?${params}`);
 
   const kpiCards = React.useMemo(() => {
     if (!data) return [];
@@ -100,8 +75,14 @@ export function ExecutiveDashboard() {
       { label: "Doanh thu Nội địa", value: formatCompactVnd(k.domesticRevenue), icon: TrendingUp, tone: "text-accent" },
       { label: "Doanh thu Inbound", value: formatCompactVnd(k.inboundRevenue), icon: TrendingUp, tone: "text-accent" },
       {
-        label: "Tổng chi phí",
-        value: k.totalCost !== null ? formatCompactVnd(k.totalCost) : "Ẩn theo quyền",
+        label: "Chi phí dự kiến",
+        value: k.plannedCost !== null ? formatCompactVnd(k.plannedCost) : "Ẩn theo quyền",
+        icon: Wallet,
+        tone: "text-muted-foreground",
+      },
+      {
+        label: "Chi phí thực tế",
+        value: k.actualCost !== null ? formatCompactVnd(k.actualCost) : "Ẩn theo quyền",
         icon: Wallet,
         tone: "text-muted-foreground",
       },
@@ -122,7 +103,12 @@ export function ExecutiveDashboard() {
       { label: "Tour đang vận hành", value: formatNumber(k.operatingTours), icon: Compass, tone: "text-accent" },
       { label: "Tour sắp khởi hành (14 ngày)", value: formatNumber(k.upcomingTours), icon: CalendarClock, tone: "text-warning" },
       { label: "Công nợ khách hàng (AR)", value: formatCompactVnd(k.customerReceivables), icon: Wallet, tone: "text-warning" },
-      { label: "Công nợ nhà cung cấp (AP)", value: formatCompactVnd(k.supplierPayables), icon: Wallet, tone: "text-destructive" },
+      {
+        label: "Công nợ nhà cung cấp (AP)",
+        value: k.supplierPayables !== null ? formatCompactVnd(k.supplierPayables) : "Ẩn theo quyền",
+        icon: Wallet,
+        tone: "text-destructive",
+      },
     ];
   }, [data]);
 
@@ -167,10 +153,10 @@ export function ExecutiveDashboard() {
           ))}
         </div>
       ) : error ? (
-        <ErrorState message={error} onRetry={loadDashboard} />
+        <ErrorState message={error} onRetry={reload} />
       ) : data ? (
         <>
-          {/* 12 KPI Grid */}
+          {/* KPI Grid */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {kpiCards.map((item) => {
               const Icon = item.icon;
@@ -205,7 +191,7 @@ export function ExecutiveDashboard() {
                 {data.kpis.totalRevenue === 0 ? (
                   <EmptyState
                     title="Chưa có dữ liệu doanh thu"
-                    description="Khi có Booking được tạo trong Phase 3, biểu đồ doanh thu sẽ tự động cập nhật từ dữ liệu thật."
+                    description="Khi có Booking, biểu đồ doanh thu sẽ tự động cập nhật."
                     className="py-10"
                   />
                 ) : (

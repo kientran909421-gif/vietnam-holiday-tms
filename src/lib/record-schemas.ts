@@ -113,6 +113,22 @@ export const createTourSchema = z.object({
   itineraryDays: z.array(itineraryDaySchema).optional().default([]),
 });
 
+type WithoutDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
+
+/**
+ * The same fields for an edit, all optional. Defaults are removed: `.partial()` alone would keep
+ * them, and saving one field would then reset every field that was left out.
+ */
+export function patchSchemaOf<S extends z.ZodRawShape>(schema: z.ZodObject<S>) {
+  const shape = Object.fromEntries(
+    Object.entries(schema.shape).map(([key, field]) => [
+      key,
+      (field instanceof z.ZodDefault ? (field.unwrap() as z.ZodType) : (field as z.ZodType)).optional(),
+    ])
+  );
+  return z.object(shape as unknown as { [K in keyof S]: z.ZodOptional<WithoutDefault<S[K]>> });
+}
+
 /** For edits: an empty text field clears the value. */
 export function emptyToNull<T extends Record<string, unknown>>(data: T): T {
   return Object.fromEntries(

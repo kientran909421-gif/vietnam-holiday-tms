@@ -98,6 +98,7 @@ export async function GET(request: Request) {
       advances,
       exchangeRates,
       guideAssignments,
+      expenseDepartures,
     ] = await Promise.all([
       isGuide
         ? Promise.resolve([])
@@ -238,6 +239,16 @@ export async function GET(request: Request) {
             },
           })
         : Promise.resolve([]),
+      auth.permissionMap["finance:create"]
+        ? prisma.departure.findMany({
+            where: {
+              AND: [departureScopeWhere, { isLocked: false, status: { not: "CANCELLED" } }],
+            },
+            select: { id: true, code: true, tour: { select: { name: true } } },
+            orderBy: { departureDate: "desc" },
+            take: 200,
+          })
+        : Promise.resolve([]),
     ]);
 
     // Accurate SQL aggregates across ALL scoped records
@@ -357,6 +368,7 @@ export async function GET(request: Request) {
       advances,
       exchangeRates,
       guideAssignments,
+      expenseDepartures,
       actions: {
         isCashier: isCashier && Boolean(auth.permissionMap["finance:create"]),
         canEdit: Boolean(auth.permissionMap["finance:edit"]),

@@ -17,6 +17,7 @@ export default async function SettingsPage() {
     <SecurityControlCenter
       canEdit={canEdit}
       canDelete={canDelete}
+      isSuperAdmin={live.role === "SUPER_ADMIN"}
       currentUserId={live.userId}
     />
   );

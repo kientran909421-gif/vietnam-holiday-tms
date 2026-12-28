@@ -2,14 +2,15 @@
 
 import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Plus } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import { DataTable } from "@/components/ui/data-table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Modal } from "@/components/ui/modal";
+import { FormDialog, type FormValues } from "@/components/ui/form-dialog";
 import { ErrorState } from "@/components/ui/states";
+import { sendJson } from "@/lib/client-api";
+import { toOptions } from "@/lib/form-options";
+import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd } from "@/lib/utils";
 
 interface GuideRow {
@@ -17,70 +18,43 @@ interface GuideRow {
   code: string;
   fullName: string;
   phone: string;
+  email: string | null;
   guideType: string;
   licenseNumber: string | null;
-  defaultDailyRateVnd: string;
+  defaultDailyRateVnd?: string;
   status: string;
+  user: { email: string } | null;
   languages: Array<{ languageCode: string; proficiency: string }>;
   _count: { assignments: number };
 }
 
+const TYPES = { DOMESTIC: "Nội địa", INBOUND: "Quốc tế (Inbound)", BOTH: "Cả hai" };
+const STATUSES = { ACTIVE: "Đang làm việc", INACTIVE: "Tạm nghỉ", BLACKLISTED: "Ngừng hợp tác" };
+
 export default function GuidesPage() {
-  const [guides, setGuides] = React.useState<GuideRow[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-  const [open, setOpen] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
-  const [form, setForm] = React.useState({
-    fullName: "",
-    phone: "",
-    email: "",
-    guideType: "BOTH",
-    licenseNumber: "",
-    defaultDailyRateVnd: "1200000",
-    languagesText: "VI, EN",
-  });
+  const { data, loading, error, reload } = useApiData<{
+    guides: GuideRow[];
+    permissions: Record<string, string>;
+    canLinkLogin: boolean;
+  }>("/api/guides");
+  const [editing, setEditing] = React.useState<GuideRow | "new" | null>(null);
+  const permissions = data?.permissions ?? {};
+  const row = editing === "new" ? null : editing;
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/guides", { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error);
-      setGuides(json.guides ?? []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Lỗi tải danh sách HDV");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    load();
-  }, [load]);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    try {
-      const languages = form.languagesText
-        .split(",")
-        .map((s) => s.trim().toUpperCase())
-        .filter(Boolean)
-        .map((code) => ({ languageCode: code, proficiency: "FLUENT" }));
-      const res = await fetch("/api/guides", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, languages }),
-      });
-      if (res.ok) {
-        setOpen(false);
-        load();
-      }
-    } finally {
-      setSaving(false);
-    }
+  async function save({ languagesText, ...values }: FormValues) {
+    const languages = languagesText
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean)
+      .map((languageCode) => ({
+        languageCode,
+        // Editing the list keeps the level already recorded for a language.
+        proficiency:
+          row?.languages.find((l) => l.languageCode === languageCode)?.proficiency ?? "FLUENT",
+      }));
+    if (row) await sendJson("PATCH", `/api/guides/${row.id}`, { ...values, languages });
+    else await sendJson("POST", "/api/guides", { ...values, languages });
+    reload();
   }
 
   const columns: ColumnDef<GuideRow>[] = [
@@ -90,9 +64,9 @@ export default function GuidesPage() {
     {
       id: "langs",
       header: "Ngoại ngữ",
-      cell: ({ row }) => (
+      cell: ({ row: r }) => (
         <div className="flex flex-wrap gap-1">
-          {row.original.languages.map((l) => (
+          {r.original.languages.map((l) => (
             <Badge key={l.languageCode} variant="accent">
               {l.languageCode}
             </Badge>
@@ -100,16 +74,39 @@ export default function GuidesPage() {
         </div>
       ),
     },
-    { accessorKey: "guideType", header: "Loại HDV" },
+    {
+      id: "type",
+      header: "Loại HDV",
+      accessorFn: (g) => TYPES[g.guideType as keyof typeof TYPES] ?? g.guideType,
+    },
     {
       accessorKey: "defaultDailyRateVnd",
       header: "Thù lao / ngày",
-      cell: ({ row }) => formatCompactVnd(Number(row.original.defaultDailyRateVnd)),
+      cell: ({ row: r }) =>
+        r.original.defaultDailyRateVnd === undefined
+          ? "—"
+          : formatCompactVnd(Number(r.original.defaultDailyRateVnd)),
+    },
+    { id: "tours", header: "Lịch sử tour", accessorFn: (g) => `${g._count.assignments} chuyến` },
+    {
+      accessorKey: "status",
+      header: "Trạng thái",
+      cell: ({ row: r }) => (
+        <Badge variant={r.original.status === "ACTIVE" ? "success" : "warning"}>
+          {STATUSES[r.original.status as keyof typeof STATUSES] ?? r.original.status}
+        </Badge>
+      ),
     },
     {
-      id: "tours",
-      header: "Lịch sử tour",
-      cell: ({ row }) => `${row.original._count.assignments} chuyến`,
+      id: "actions",
+      header: "",
+      cell: ({ row: r }) =>
+        permissions["guides:edit"] ? (
+          <Button variant="ghost" size="sm" onClick={() => setEditing(r.original)}>
+            <Pencil className="h-3.5 w-3.5" />
+            Sửa
+          </Button>
+        ) : null,
     },
   ];
 
@@ -122,61 +119,71 @@ export default function GuidesPage() {
             Quản lý ngoại ngữ ưu tiên cho đoàn Inbound, thù lao và lịch sử dẫn tour
           </p>
         </div>
-        <Button onClick={() => setOpen(true)}>
-          <Plus className="h-4 w-4" />
-          Thêm HDV
-        </Button>
+        {permissions["guides:create"] && (
+          <Button onClick={() => setEditing("new")}>
+            <Plus className="h-4 w-4" />
+            Thêm HDV
+          </Button>
+        )}
       </div>
 
       {error ? (
-        <ErrorState message={error} onRetry={load} />
+        <ErrorState message={error} onRetry={reload} />
       ) : (
-        <DataTable columns={columns} data={guides} isLoading={loading} />
+        <DataTable columns={columns} data={data?.guides ?? []} isLoading={loading} />
       )}
 
-      <Modal open={open} onClose={() => setOpen(false)} title="Thêm Hướng dẫn viên mới" size="md">
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <Input
-            required
-            placeholder="Họ tên HDV *"
-            value={form.fullName}
-            onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-          />
-          <Input
-            required
-            placeholder="Số điện thoại *"
-            value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
-          />
-          <Select
-            value={form.guideType}
-            onChange={(e) => setForm({ ...form, guideType: e.target.value })}
-          >
-            <option value="DOMESTIC">Nội địa</option>
-            <option value="INBOUND">Quốc tế (Inbound)</option>
-            <option value="BOTH">Cả hai</option>
-          </Select>
-          <Input
-            placeholder="Ngôn ngữ (VD: VI, EN, KO, ZH, JA)"
-            value={form.languagesText}
-            onChange={(e) => setForm({ ...form, languagesText: e.target.value })}
-          />
-          <Input
-            type="number"
-            placeholder="Thù lao mặc định / ngày (VND)"
-            value={form.defaultDailyRateVnd}
-            onChange={(e) => setForm({ ...form, defaultDailyRateVnd: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Hủy
-            </Button>
-            <Button type="submit" disabled={saving}>
-              Lưu HDV
-            </Button>
-          </div>
-        </form>
-      </Modal>
+      {editing && (
+        <FormDialog
+          title={row ? `Sửa hồ sơ ${row.fullName}` : "Thêm Hướng dẫn viên mới"}
+          initial={{
+            fullName: row?.fullName ?? "",
+            phone: row?.phone ?? "",
+            email: row?.email ?? "",
+            guideType: row?.guideType ?? "BOTH",
+            licenseNumber: row?.licenseNumber ?? "",
+            defaultDailyRateVnd: String(Number(row?.defaultDailyRateVnd ?? 1200000)),
+            languagesText: row?.languages.map((l) => l.languageCode).join(", ") ?? "VI, EN",
+            ...(row ? { status: row.status } : {}),
+            ...(row && data?.canLinkLogin ? { loginEmail: row.user?.email ?? "" } : {}),
+          }}
+          fields={[
+            { name: "fullName", label: "Họ tên", required: true },
+            { name: "phone", label: "Số điện thoại", required: true },
+            { name: "email", label: "Email", type: "email" },
+            { name: "guideType", label: "Loại HDV", type: "select", options: toOptions(TYPES) },
+            { name: "licenseNumber", label: "Số thẻ HDV" },
+            { name: "defaultDailyRateVnd", label: "Thù lao / ngày (VND)", type: "number" },
+            {
+              name: "languagesText",
+              label: "Ngôn ngữ",
+              hint: "Mã ngôn ngữ, cách nhau bằng dấu phẩy: VI, EN, KO, ZH, JA",
+            },
+            ...(row
+              ? [
+                  {
+                    name: "status",
+                    label: "Trạng thái",
+                    type: "select" as const,
+                    options: toOptions(STATUSES),
+                  },
+                ]
+              : []),
+            ...(row && data?.canLinkLogin
+              ? [
+                  {
+                    name: "loginEmail",
+                    label: "Tài khoản đăng nhập",
+                    type: "email" as const,
+                    hint: "Email của tài khoản vai trò Hướng dẫn viên. Để trống nếu chưa có.",
+                  },
+                ]
+              : []),
+          ]}
+          onSubmit={save}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
   );
 }
