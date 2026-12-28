@@ -10,14 +10,15 @@ export default async function SettingsPage() {
     redirect("/");
   }
 
-  const canEdit = Boolean(checkLivePermission(live, "settings", "edit"));
+  // The API only lets Super Admin change accounts and permissions.
+  const canEdit =
+    live.role === "SUPER_ADMIN" && Boolean(checkLivePermission(live, "settings", "edit"));
   const canDelete = Boolean(checkLivePermission(live, "settings", "delete"));
 
   return (
     <SecurityControlCenter
       canEdit={canEdit}
       canDelete={canDelete}
-      isSuperAdmin={live.role === "SUPER_ADMIN"}
       currentUserId={live.userId}
     />
   );

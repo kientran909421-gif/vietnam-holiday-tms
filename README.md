@@ -15,38 +15,52 @@ Hệ thống ERP/TMS quản trị toàn bộ vòng đời kinh doanh & điều h
    ```
 
 2. **Cấu hình biến môi trường:**
-   Sao chép `.env.example` thành `.env` và điền `DATABASE_URL`, `DIRECT_URL` (PostgreSQL 16+ hoặc Supabase) và `AUTH_SECRET` (chuỗi ngẫu nhiên >= 64 ký tự).
+   Sao chép `.env.example` thành `.env` và điền `DATABASE_URL`, `DIRECT_URL` (PostgreSQL 16+ hoặc Supabase), `AUTH_SECRET` (chuỗi ngẫu nhiên từ 32 ký tự) và `SEED_ADMIN_PASSWORD`.
 
-3. **Khởi tạo Database & Ràng buộc nghiệp vụ PostgreSQL:**
+3. **Khởi tạo database trống:**
    ```bash
    npm run db:generate
    npm run db:push
    ```
-   Sau khi push schema, chạy file `prisma/migrations_manual/001_exclusion_constraints.sql` trên PostgreSQL để kích hoạt ràng buộc `btree_gist` chống trùng lịch Hướng dẫn viên & Phương tiện và kiểm tra sức chứa Departure ở tầng cơ sở dữ liệu.
+   Sau đó chạy lần lượt từng file `001` đến `006` trong `prisma/migrations_manual/`:
+   ```bash
+   npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations_manual/001_exclusion_constraints.sql
+   ```
+   Các file này tạo ràng buộc chống trùng lịch HDV và xe, bật RLS cho mọi bảng, chống ghi trùng phiếu thu và thêm phần trả tiền nhà cung cấp.
 
-4. **Seed dữ liệu danh mục chuẩn & tài khoản Super Admin:**
+   Với database đang có dữ liệu, chỉ chạy các file chưa áp dụng. File `006` phải chạy **trước** khi triển khai phiên bản mã nguồn này.
+
+4. **Tạo danh mục, Super Admin và phân quyền:**
    ```bash
    npm run db:seed
+   npm run db:seed:rbac
    ```
-   - Tài khoản mặc định: `admin@vietnamholiday.vn` / `Admin@2026!` *(đổi ngay khi đưa lên production)*.
+   - Không có mật khẩu mặc định. Super Admin đầu tiên dùng `SEED_ADMIN_EMAIL` và `SEED_ADMIN_PASSWORD` trong `.env`.
+   - Phân quyền chỉ đọc từ database, nên bắt buộc chạy `db:seed:rbac`. Lệnh này giữ các quyền đã sửa trong app. Thêm `-- --reset` để đưa về mặc định.
+   - Dữ liệu mẫu (`npx tsx prisma/seed-demo.ts`, `npm run db:seed:rbac -- --demo`) chỉ chạy được trên database ở máy này.
 
 5. **Kiểm tra chất lượng & Chạy Production:**
    ```bash
    npm run typecheck
+   npm run lint
+   npm run test
+   npm run test:integration
    npm run build
    npm run start
    ```
+
+   `test:integration` ghi dữ liệu thử, nên chỉ nhận `TEST_DATABASE_URL` trỏ tới database trên máy này và có chữ `test` trong tên.
 
 ## Chiến lược sao lưu & vận hành (Backup & Ops)
 - Kích hoạt Automated Daily Snapshot + Point-in-Time Recovery (PITR) trên PostgreSQL/Supabase.
 - Toàn bộ bảng tài chính (`payments`, `refunds`, `expenses`, `audit_logs`, `booking_status_history`) áp dụng cơ chế bất biến / không xóa vật lý.
 - Chuyến tour sau khi chốt sổ quyết toán (`isLocked = true`) tự động khóa mọi chỉnh sửa điều phối và chi phí.
 
-## Tiến độ triển khai (Hoàn thành 7/7 Phases)
-- [x] **Phase 1 – Product Discovery:** PRD, ERD, Schema 48 bảng, RBAC Matrix, Gap Analysis & Roadmap.
-- [x] **Phase 2 – Foundation:** Next.js + TS + Tailwind + Prisma PostgreSQL Schema + Exclusion Constraints + Auth/RBAC + Design System + App Shell + Executive Dashboard.
-- [x] **Phase 3 – Sales Core:** CRM (phát hiện trùng lặp), Travel Agents B2B, Tour Products (versioning + clone), Quotation Builder (Cost Calculator + FOC + Markup/Margin + Multi-currency + PDF + 1-Click Convert), Booking Lifecycle (10 trạng thái + khóa xóa booking đã thu tiền).
-- [x] **Phase 4 – Operation Core:** Tour Control Center, Operation Sheet PDF, Guide & Vehicle Management (chống trùng lịch & kiểm tra sức chứa), Suppliers, Service Orders (tự sinh chi phí dự kiến), HR & Operation Tasks.
-- [x] **Phase 5 – Financial Core:** Multi-currency Payments (ACID transaction + tính chênh lệch tỷ giá FX), Planned vs Actual Expenses, AR/AP, và Khóa sổ Quyết toán Tour.
-- [x] **Phase 6 – Reporting & Automation:** Analytics & Biểu đồ Recharts, Xuất Excel (CSV UTF-8) & In PDF, Document Management API, Notification API.
-- [x] **Phase 7 – Testing & Production:** Kiểm thử TypeScript, Build Production sạch toàn bộ routes & tài liệu vận hành.
+## Tính năng hiện có
+- **Bán hàng:** khách hàng (báo trùng số điện thoại, email), đại lý B2B, sản phẩm tour có phiên bản lịch trình, báo giá đa tiền tệ có duyệt, chuyển báo giá thành booking, vòng đời booking.
+- **Điều hành:** chuyến khởi hành, phân công HDV và xe (chống trùng lịch, kiểm tra sức chứa), đặt dịch vụ, lệnh điều hành, giao việc.
+- **Tài chính:** phiếu thu và hủy phiếu thu, công nợ khách, chi phí, trả nhà cung cấp, hoàn tiền, tạm ứng HDV, tỷ giá, chốt sổ và mở khóa sổ.
+- **Quản trị:** tài khoản, 9 vai trò, ma trận phân quyền, nhật ký, đổi mật khẩu, thông báo, báo cáo.
+
+## Chưa có
+Database đã có bảng nhưng app chưa có màn hình cho: khách tiềm năng (leads), nhật ký chăm sóc khách, chuyến bay, sự cố tour, bảng giá nhà cung cấp.

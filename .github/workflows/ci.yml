@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: ["feature/*", "fix/*"]
+    branches: ["feature/*", "fix/*", "claude/*"]
 
 jobs:
   verify:
@@ -30,6 +30,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:test_password@localhost:5432/vietnam_holiday_tms_test?schema=public
       AUTH_SECRET: ci-test-secret-only-32-characters-minimum-length
       NEXT_PUBLIC_APP_URL: http://localhost:3000
+      SEED_ADMIN_PASSWORD: ci-only-password-2026
 
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +41,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Known vulnerabilities in dependencies
+        run: npm audit --audit-level=high
 
       - name: Generate Prisma Client
         run: npm run db:generate
@@ -52,6 +56,18 @@ jobs:
 
       - name: Unit Tests
         run: npm run test
+
+      - name: Create test database schema and master data
+        run: |
+          npx prisma db push --skip-generate
+          for file in prisma/migrations_manual/*.sql; do
+            npx prisma db execute --file "$file" --schema prisma/schema.prisma
+          done
+          npm run db:seed
+          npm run db:seed:rbac
+
+      - name: Integration Tests
+        run: npm run test:integration
 
       - name: Production Build Verification
         run: npm run build

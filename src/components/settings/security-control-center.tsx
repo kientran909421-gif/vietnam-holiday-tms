@@ -73,12 +73,10 @@ interface AuditLogItem {
 export function SecurityControlCenter({
   canEdit,
   canDelete,
-  isSuperAdmin,
   currentUserId,
 }: {
   canEdit: boolean;
   canDelete: boolean;
-  isSuperAdmin: boolean;
   currentUserId: string;
 }) {
   const [tab, setTab] = React.useState<"users" | "roles" | "audit">("users");
@@ -229,7 +227,7 @@ export function SecurityControlCenter({
             Phân quyền 3 lớp (PostgreSQL Triggers + Backend API DataScope + Giao diện) áp dụng tức thời cho 9 vai trò
           </p>
         </div>
-        {isSuperAdmin && (
+        {canEdit && (
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" />
             Tạo tài khoản nhân viên
@@ -356,7 +354,7 @@ export function SecurityControlCenter({
                               </>
                             )}
                           </Button>
-                          {isSuperAdmin && u.id !== currentUserId && (
+                          {canEdit && u.id !== currentUserId && (
                             <Button size="sm" variant="outline" onClick={() => setResetTarget(u)}>
                               <KeyRound className="h-3.5 w-3.5" />
                               Đặt lại mật khẩu

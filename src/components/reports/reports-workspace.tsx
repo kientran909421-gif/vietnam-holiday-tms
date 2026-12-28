@@ -137,7 +137,7 @@ export function ReportsWorkspace() {
                       <BarChart data={data.revenueByMonth}>
                         <CartesianGrid strokeDasharray="3 3" />
                         <XAxis dataKey="month" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} />
+                        <YAxis width={80} tick={{ fontSize: 11 }} tickFormatter={(v) => formatCompactVnd(Number(v))} />
                         <Tooltip formatter={(v) => formatCompactVnd(Number(v ?? 0))} />
                         <Bar dataKey="revenue" fill="#16325C" radius={[4, 4, 0, 0]} />
                       </BarChart>

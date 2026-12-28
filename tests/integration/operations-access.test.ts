@@ -343,6 +343,16 @@ describe("editing records", () => {
         languages: [{ languageCode: "en", proficiency: "FLUENT" }],
       })
     );
+    const linked = await makeGuide();
+    const guideUser = await makeUser("GUIDE", "OPS");
+    const link = { loginEmail: guideUser.email };
+    refused(await patch(guideRoute, opsMgr, linked.id, link), 403);
+    refused(await patch(guideRoute, admin, linked.id, { loginEmail: opsMgr.email }), 400);
+    ok(await patch(guideRoute, admin, linked.id, link));
+    refused(await patch(guideRoute, admin, (await makeGuide()).id, link), 409);
+    ok(await patch(guideRoute, opsMgr, linked.id, { phone: "0900000009" }));
+    const savedGuide = await prisma.guide.findUniqueOrThrow({ where: { id: linked.id } });
+    expect(savedGuide).toMatchObject({ userId: guideUser.userId, guideType: linked.guideType });
     ok(await patch(vehicleRoute, opsMgr, (await makeVehicle(16)).id, { status: "MAINTENANCE" }));
     const tour = await makeTour();
     refused(await patch(tourRoute, opsMgr, tour.id, { minPax: 50, maxPax: 10 }), 400);

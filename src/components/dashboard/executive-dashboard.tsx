@@ -200,7 +200,7 @@ export function ExecutiveDashboard() {
                       <BarChart data={data.revenueByBusinessLine}>
                         <CartesianGrid strokeDasharray="3 3" className="stroke-border" />
                         <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                        <YAxis tick={{ fontSize: 12 }} />
+                        <YAxis width={80} tick={{ fontSize: 12 }} tickFormatter={(v) => formatCompactVnd(Number(v))} />
                         <Tooltip
                           formatter={(val) => formatCompactVnd(Number(val ?? 0))}
                         />
