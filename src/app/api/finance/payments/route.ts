@@ -5,6 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
 import { computePaymentPayloadHash } from "@/lib/finance/idempotency";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { applyBookingMoney } from "@/lib/booking/service";
+import {
+  assertCurrencyRate,
+  currencyCodeSchema,
+  dateOnlySchema,
+  toDate,
+  todayInVietnam,
+} from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
 const createPaymentSchema = z.object({
@@ -12,11 +21,11 @@ const createPaymentSchema = z.object({
   idempotencyKey: z.string().min(8).max(128).optional().nullable(),
   paymentType: z.nativeEnum(PaymentType).default("DEPOSIT"),
   paymentMethod: z.nativeEnum(PaymentMethod).default("BANK_TRANSFER"),
-  currencyCode: z.string().length(3).default("VND"),
+  currencyCode: currencyCodeSchema.default("VND"),
   originalAmount: z.coerce.number().positive("Số tiền thu phải lớn hơn 0"),
   exchangeRate: z.coerce.number().positive().default(1),
   bankFeeOriginal: z.coerce.number().min(0).default(0),
-  paymentDate: z.string().min(8),
+  paymentDate: dateOnlySchema,
   referenceNo: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
 });
@@ -49,6 +58,10 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
+    assertCurrencyRate(d.currencyCode, d.exchangeRate);
+    if (toDate(d.paymentDate) > todayInVietnam()) {
+      throw new ApiError(400, "Ngày thu tiền không được ở tương lai.");
+    }
     const headerKey = request.headers.get("idempotency-key")?.trim();
     const idempotencyKey = (d.idempotencyKey?.trim() || headerKey || null) as string | null;
     const payloadHash = computePaymentPayloadHash({
@@ -70,7 +83,7 @@ export async function POST(request: Request) {
           });
           if (existingByKey) {
             if (existingByKey.payloadHash && existingByKey.payloadHash !== payloadHash) {
-              throw new Error("IDEMPOTENCY_CONFLICT:Idempotency-Key đã được sử dụng cho một giao dịch thanh toán khác.");
+              throw new ApiError(409, "Idempotency-Key đã được sử dụng cho một giao dịch thanh toán khác.");
             }
             return {
               payment: existingByKey,
@@ -86,16 +99,16 @@ export async function POST(request: Request) {
 
         const booking = await tx.booking.findUnique({ where: { id: d.bookingId } });
         if (!booking || booking.deletedAt) {
-          throw new Error("NOT_FOUND:Không tìm thấy Booking.");
+          throw new ApiError(404, "Không tìm thấy Booking.");
         }
         if (booking.status === "CANCELLED" || booking.status === "REFUNDED") {
-          throw new Error(
-            "BAD_REQUEST:Không thể ghi nhận thu tiền trên Booking đã hủy hoặc đã hoàn tiền."
+          throw new ApiError(400, 
+            "Không thể ghi nhận thu tiền trên Booking đã hủy hoặc đã hoàn tiền."
           );
         }
-        if (d.currencyCode.toUpperCase() !== booking.currencyCode.toUpperCase()) {
-          throw new Error(
-            `BAD_REQUEST:Đồng tiền phiếu thu (${d.currencyCode}) phải khớp với đồng tiền của Booking (${booking.currencyCode}).`
+        if (d.currencyCode !== booking.currencyCode.toUpperCase()) {
+          throw new ApiError(400, 
+            `Đồng tiền phiếu thu (${d.currencyCode}) phải khớp với đồng tiền của Booking (${booking.currencyCode}).`
           );
         }
 
@@ -104,8 +117,8 @@ export async function POST(request: Request) {
         const newPaid = Number((currentPaid + d.originalAmount).toFixed(2));
 
         if (newPaid > totalAmount + 0.01) {
-          throw new Error(
-            `BAD_REQUEST:Số tiền thu vượt quá công nợ còn lại (${(totalAmount - currentPaid).toFixed(2)} ${booking.currencyCode}).`
+          throw new ApiError(400, 
+            `Số tiền thu vượt quá công nợ còn lại (${(totalAmount - currentPaid).toFixed(2)} ${booking.currencyCode}).`
           );
         }
 
@@ -124,7 +137,7 @@ export async function POST(request: Request) {
             travelAgentId: booking.travelAgentId,
             paymentType: d.paymentType,
             paymentMethod: d.paymentMethod,
-            currencyCode: d.currencyCode.toUpperCase(),
+            currencyCode: d.currencyCode,
             originalAmount: d.originalAmount,
             exchangeRate: d.exchangeRate,
             vndAmount: computedVnd,
@@ -133,60 +146,17 @@ export async function POST(request: Request) {
             fxGainLossVnd: computedFx,
             idempotencyKey,
             payloadHash,
-            paymentDate: new Date(d.paymentDate),
+            paymentDate: toDate(d.paymentDate),
             referenceNo: d.referenceNo || null,
             notes: d.notes || null,
             status: "CONFIRMED",
           },
         });
 
-        const newBalance = Math.max(0, Number((totalAmount - newPaid).toFixed(2)));
-        const nextStatus =
-          booking.status === "OPERATING" || booking.status === "COMPLETED"
-            ? booking.status
-            : newBalance <= 0.01
-            ? "FULLY_PAID"
-            : "PARTIALLY_PAID";
-
-        await tx.booking.update({
-          where: { id: booking.id },
-          data: {
-            paidAmountOriginal: newPaid,
-            balanceDueOriginal: newBalance,
-            status: nextStatus,
-          },
-        });
-
-        await tx.bookingStatusHistory.create({
-          data: {
-            bookingId: booking.id,
-            fromStatus: booking.status,
-            toStatus: nextStatus,
-            changedById: auth.session.userId,
-            reason: `Ghi nhận phiếu thu ${created.receiptNo} (${d.originalAmount} ${d.currencyCode})`,
-          },
-        });
-
-        await tx.customerReceivable.upsert({
-          where: { bookingId: booking.id },
-          update: {
-            paidOriginal: newPaid,
-            outstandingOriginal: newBalance,
-            outstandingVnd: Number((newBalance * Number(booking.exchangeRate)).toFixed(2)),
-            status: newBalance <= 0.01 ? "PAID" : "PARTIAL",
-          },
-          create: {
-            bookingId: booking.id,
-            customerId: booking.customerId,
-            travelAgentId: booking.travelAgentId,
-            currencyCode: booking.currencyCode,
-            totalDueOriginal: booking.totalAmountOriginal,
-            paidOriginal: newPaid,
-            outstandingOriginal: newBalance,
-            outstandingVnd: Number((newBalance * Number(booking.exchangeRate)).toFixed(2)),
-            dueDate: booking.departureDate,
-            status: newBalance <= 0.01 ? "PAID" : "PARTIAL",
-          },
+        await applyBookingMoney(tx, booking, {
+          paid: newPaid,
+          userId: auth.session.userId,
+          reason: `Ghi nhận phiếu thu ${created.receiptNo} (${d.originalAmount} ${d.currencyCode})`,
         });
 
         return {
@@ -239,18 +209,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ payment: result.payment }, { status: 201 });
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message.startsWith("NOT_FOUND:")) {
-        return NextResponse.json({ error: error.message.slice(10) }, { status: 404 });
-      }
-      if (error.message.startsWith("BAD_REQUEST:")) {
-        return NextResponse.json({ error: error.message.slice(12) }, { status: 400 });
-      }
-      if (error.message.startsWith("IDEMPOTENCY_CONFLICT:")) {
-        return NextResponse.json({ error: error.message.slice(21) }, { status: 409 });
-      }
-    }
-    console.error("[POST /api/finance/payments]", error);
-    return NextResponse.json({ error: "Không thể ghi nhận thanh toán." }, { status: 500 });
+    return toErrorResponse("[POST /api/finance/payments]", error, "Không thể ghi nhận thanh toán.");
   }
 }

@@ -4,6 +4,9 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { assertAgentCredit } from "@/lib/booking/service";
+import { isExpired, round2, todayInVietnam } from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
 /**
@@ -30,6 +33,7 @@ export async function POST(
         where: { id },
         include: {
           booking: true,
+          tour: { select: { maxPax: true } },
           versions: {
             orderBy: { versionNumber: "desc" },
             take: 1,
@@ -61,7 +65,7 @@ export async function POST(
         };
       }
 
-      if (quotation.validUntil && quotation.validUntil < new Date()) {
+      if (isExpired(quotation.validUntil)) {
         await tx.quotation.update({
           where: { id: quotation.id },
           data: { status: "EXPIRED" },
@@ -72,6 +76,13 @@ export async function POST(
       if (!quotation.tourId) {
         return { kind: "MISSING_TOUR" as const };
       }
+      if (!quotation.customerId && !quotation.travelAgentId) {
+        throw new ApiError(400, "Báo giá cần gắn khách hàng hoặc đại lý trước khi chuyển thành Booking.");
+      }
+      const today = todayInVietnam();
+      if (quotation.departureDate && quotation.departureDate < today) {
+        throw new ApiError(409, "Ngày khởi hành trên báo giá đã qua. Vui lòng tạo phiên bản mới.");
+      }
 
       const latestVersion = quotation.versions[0];
       const tier = latestVersion?.paxTiers[0];
@@ -80,9 +91,16 @@ export async function POST(
       const totalPax = adultCount + focCount;
       const totalOriginal = Number(latestVersion?.totalSellOriginal ?? 0);
       const totalVnd = Number(latestVersion?.totalSellVnd ?? 0);
-      const depDate = quotation.departureDate ?? new Date(Date.now() + 7 * 86400000);
+      const depDate = quotation.departureDate ?? new Date(today.getTime() + 7 * 86400000);
       const retDate = quotation.returnDate ?? new Date(depDate.getTime() + 2 * 86400000);
       const preTourDue = new Date(depDate.getTime() - 2 * 86400000);
+
+      await assertAgentCredit(
+        tx,
+        quotation.travelAgentId,
+        totalVnd,
+        Boolean(auth.permissionMap["bookings:approve"])
+      );
 
       const departure = await tx.departure.create({
         data: {
@@ -91,7 +109,7 @@ export async function POST(
           businessLine: quotation.businessLine,
           departureDate: depDate,
           returnDate: retDate,
-          maxCapacity: Math.max(totalPax, 40),
+          maxCapacity: Math.max(totalPax, quotation.tour?.maxPax ?? 40),
           bookedPax: totalPax,
           status: "CONFIRMED",
           operationSheet: {
@@ -148,7 +166,7 @@ export async function POST(
           outstandingOriginal: totalOriginal,
           outstandingVnd: totalVnd,
           dueDate: depDate,
-          status: "OPEN",
+          status: totalVnd > 0 ? "OPEN" : "PAID",
         },
       });
 
@@ -162,7 +180,7 @@ export async function POST(
             category: item.category,
             expenseStage: "PLANNED",
             currencyCode: item.currencyCode,
-            originalAmount: Number(item.totalCostVnd) / Number(item.exchangeRate || 1),
+            originalAmount: round2(Number(item.totalCostVnd) / Number(item.exchangeRate)),
             exchangeRate: item.exchangeRate,
             vndAmount: item.totalCostVnd,
             incurredDate: depDate,
@@ -294,10 +312,10 @@ export async function POST(
         { status: 409 }
       );
     }
-    console.error("[POST /api/quotations/:id/convert]", error);
-    return NextResponse.json(
-      { error: "Không thể chuyển báo giá thành Booking." },
-      { status: 500 }
+    return toErrorResponse(
+      "[POST /api/quotations/:id/convert]",
+      error,
+      "Không thể chuyển báo giá thành Booking."
     );
   }
 }

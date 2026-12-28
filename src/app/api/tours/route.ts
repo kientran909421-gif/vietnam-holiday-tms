@@ -1,38 +1,11 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { BusinessLine, Prisma, TourStatus } from "@prisma/client";
+import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { departureScope } from "@/lib/auth/scope-where";
 import { generateCode } from "@/lib/code-generator";
+import { createTourSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const itineraryDaySchema = z.object({
-  dayNumber: z.coerce.number().int().min(1),
-  title: z.string().min(2),
-  description: z.string().optional().nullable(),
-  meals: z.string().optional().nullable(),
-  hotelStandard: z.string().optional().nullable(),
-  overnightCity: z.string().optional().nullable(),
-});
-
-const createTourSchema = z.object({
-  name: z.string().min(3, "Tên tour tối thiểu 3 ký tự"),
-  businessLine: z.nativeEnum(BusinessLine),
-  tourTypeId: z.string().uuid("Vui lòng chọn loại tour"),
-  departureCity: z.string().min(2, "Vui lòng nhập điểm khởi hành"),
-  destinations: z.array(z.string()).min(1, "Vui lòng nhập ít nhất 1 điểm đến"),
-  durationDays: z.coerce.number().int().min(1),
-  durationNights: z.coerce.number().int().min(0),
-  minPax: z.coerce.number().int().min(1).default(1),
-  maxPax: z.coerce.number().int().min(1).default(40),
-  basePrice: z.coerce.number().min(0),
-  currencyCode: z.string().length(3).default("VND"),
-  inclusions: z.string().optional().nullable(),
-  exclusions: z.string().optional().nullable(),
-  cancellationPolicy: z.string().optional().nullable(),
-  status: z.nativeEnum(TourStatus).default("ACTIVE"),
-  itineraryDays: z.array(itineraryDaySchema).optional().default([]),
-});
 
 export async function GET(request: Request) {
   const auth = await requireApiPermission("tours", "view");
@@ -47,6 +20,7 @@ export async function GET(request: Request) {
       ...(bl === "DOMESTIC" || bl === "INBOUND"
         ? { businessLine: bl as BusinessLine }
         : {}),
+      ...(auth.scope === "ALL" ? {} : { departures: { some: departureScope(auth) } }),
     };
 
     const [tours, tourTypes] = await Promise.all([
@@ -67,7 +41,7 @@ export async function GET(request: Request) {
       prisma.tourType.findMany({ orderBy: { businessLine: "asc" } }),
     ]);
 
-    return NextResponse.json({ tours, tourTypes });
+    return NextResponse.json({ tours, tourTypes, permissions: auth.permissionMap });
   } catch (error) {
     console.error("[GET /api/tours]", error);
     return NextResponse.json(

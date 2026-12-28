@@ -1,27 +1,11 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { CustomerSource, CustomerType, Prisma } from "@prisma/client";
+import { CustomerType, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { customerScope } from "@/lib/auth/scope-where";
 import { generateCode } from "@/lib/code-generator";
+import { createCustomerSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const createCustomerSchema = z.object({
-  customerType: z.nativeEnum(CustomerType),
-  fullName: z.string().min(2, "Vui lòng nhập họ tên"),
-  passportName: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  email: z.string().email("Email không hợp lệ").optional().or(z.literal("")),
-  nationality: z.string().optional().nullable(),
-  language: z.string().optional().nullable(),
-  countryOfResidence: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
-  taxCode: z.string().optional().nullable(),
-  source: z.nativeEnum(CustomerSource).default("OTHER"),
-  dietaryRequirements: z.string().optional().nullable(),
-  specialRequests: z.string().optional().nullable(),
-  notes: z.string().optional().nullable(),
-});
 
 export async function GET(request: Request) {
   const auth = await requireApiPermission("crm", "view");
@@ -33,18 +17,8 @@ export async function GET(request: Request) {
     const q = searchParams.get("q")?.trim();
     const where: Prisma.CustomerWhereInput = {
       deletedAt: null,
-      ...(type && type !== "ALL" ? { customerType: type as CustomerType } : {}),
-      ...(auth.scope === "OWN" && auth.session.employeeId
-        ? { assignedSalesId: auth.session.employeeId }
-        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-        ? { assignedSalesId: { in: auth.departmentEmployeeIds } }
-        : auth.scope === "ASSIGNED" && auth.session.employeeId
-        ? {
-            bookings: {
-              some: { departure: { opsStaffId: auth.session.employeeId } },
-            },
-          }
-        : {}),
+      ...(type && type in CustomerType ? { customerType: type as CustomerType } : {}),
+      AND: [customerScope(auth)],
       ...(q
         ? {
             OR: [
@@ -68,7 +42,28 @@ export async function GET(request: Request) {
       take: 200,
     });
 
-    return NextResponse.json({ customers });
+    // The stored total was never maintained, so it is added up from receipts and refunds.
+    const ids = customers.map((c) => c.id);
+    const [paid, refunds] = await Promise.all([
+      prisma.payment.groupBy({
+        by: ["customerId"],
+        where: { customerId: { in: ids }, status: "CONFIRMED" },
+        _sum: { vndAmount: true },
+      }),
+      prisma.refund.findMany({
+        where: { status: "PAID", booking: { customerId: { in: ids } } },
+        select: { vndAmount: true, booking: { select: { customerId: true } } },
+      }),
+    ]);
+    const spent = new Map(paid.map((p) => [p.customerId, Number(p._sum.vndAmount ?? 0)]));
+    for (const r of refunds) {
+      spent.set(r.booking.customerId, (spent.get(r.booking.customerId) ?? 0) - Number(r.vndAmount));
+    }
+
+    return NextResponse.json({
+      customers: customers.map((c) => ({ ...c, totalSpentVnd: spent.get(c.id) ?? 0 })),
+      permissions: auth.permissionMap,
+    });
   } catch (error) {
     console.error("[GET /api/customers]", error);
     return NextResponse.json(
@@ -110,8 +105,8 @@ export async function POST(request: Request) {
       if (duplicate) {
         return NextResponse.json(
           {
-            error: `Phát hiện khách hàng trùng lặp: ${duplicate.fullName} (${duplicate.code})`,
-            duplicateId: duplicate.id,
+            // The match can belong to another salesperson, so only the code is shown.
+            error: `Số điện thoại hoặc email này đã có trong hồ sơ khách ${duplicate.code}.`,
           },
           { status: 409 }
         );

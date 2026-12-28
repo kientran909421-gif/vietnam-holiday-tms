@@ -1,25 +1,10 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { InboundMarket, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { generateCode } from "@/lib/code-generator";
+import { createAgentSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const createAgentSchema = z.object({
-  companyName: z.string().min(2, "Vui lòng nhập tên công ty đại lý"),
-  country: z.string().min(2, "Vui lòng nhập quốc gia"),
-  market: z.nativeEnum(InboundMarket).default("OTHER"),
-  website: z.string().optional().nullable(),
-  preferredLanguage: z.string().optional().nullable(),
-  paymentTerms: z.string().optional().nullable(),
-  defaultCommissionRate: z.coerce.number().min(0).max(50).default(0),
-  creditLimitVnd: z.coerce.number().min(0).default(0),
-  contactName: z.string().optional().nullable(),
-  contactEmail: z.string().email("Email liên hệ không hợp lệ").optional().or(z.literal("")),
-  contactPhone: z.string().optional().nullable(),
-  notes: z.string().optional().nullable(),
-});
 
 export async function GET(request: Request) {
   const auth = await requireApiPermission("agents", "view");
@@ -30,7 +15,7 @@ export async function GET(request: Request) {
     const market = searchParams.get("market");
     const where: Prisma.TravelAgentWhereInput = {
       deletedAt: null,
-      ...(market && market !== "ALL" ? { market: market as InboundMarket } : {}),
+      ...(market && market in InboundMarket ? { market: market as InboundMarket } : {}),
     };
 
     const agents = await prisma.travelAgent.findMany({
@@ -44,7 +29,16 @@ export async function GET(request: Request) {
       take: 200,
     });
 
-    return NextResponse.json({ agents });
+    const debts = await prisma.customerReceivable.groupBy({
+      by: ["travelAgentId"],
+      where: { travelAgentId: { in: agents.map((a) => a.id) }, status: { not: "PAID" } },
+      _sum: { outstandingVnd: true },
+    });
+    const debtOf = new Map(debts.map((d) => [d.travelAgentId, Number(d._sum.outstandingVnd ?? 0)]));
+    return NextResponse.json({
+      agents: agents.map((a) => ({ ...a, currentBalanceVnd: debtOf.get(a.id) ?? 0 })),
+      permissions: auth.permissionMap,
+    });
   } catch (error) {
     console.error("[GET /api/agents]", error);
     return NextResponse.json(

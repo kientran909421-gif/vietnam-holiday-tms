@@ -409,6 +409,8 @@ model User {
   roleId       String    @map("role_id") @db.Uuid
   isActive     Boolean   @default(true) @map("is_active")
   lastLoginAt  DateTime? @map("last_login_at")
+  /// Bumped on logout, password change/reset and deactivation: older tokens stop working.
+  sessionVersion Int     @default(0) @map("session_version")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
@@ -1410,6 +1412,10 @@ model Expense {
   vndAmount      Decimal              @map("vnd_amount") @db.Decimal(18, 2)
   incurredDate   DateTime             @map("incurred_date") @db.Date
   paymentStatus  ExpensePaymentStatus @default(UNPAID) @map("payment_status")
+  /// Id of the guide/vehicle assignment that produced this planned cost.
+  assignmentId   String?              @map("assignment_id") @db.Uuid
+  /// Quotation budget (VND) this planned cost replaced; given back when it is cancelled.
+  budgetReplacedVnd Decimal           @default(0) @map("budget_replaced_vnd") @db.Decimal(18, 2)
   notes          String?              @db.Text
   createdAt      DateTime             @default(now()) @map("created_at")
   updatedAt      DateTime             @updatedAt @map("updated_at")
@@ -1482,9 +1488,31 @@ model SupplierPayable {
   expense   Expense   @relation(fields: [expenseId], references: [id])
   supplier  Supplier  @relation(fields: [supplierId], references: [id])
   departure Departure @relation(fields: [departureId], references: [id])
+  payments  SupplierPayment[]
 
   @@index([status, dueDate])
   @@map("supplier_payables")
+}
+
+model SupplierPayment {
+  id             String        @id @default(uuid()) @db.Uuid
+  voucherNo      String        @unique @map("voucher_no")
+  payableId      String        @map("payable_id") @db.Uuid
+  currencyCode   String        @default("VND") @map("currency_code") @db.VarChar(3)
+  originalAmount Decimal       @map("original_amount") @db.Decimal(18, 2)
+  exchangeRate   Decimal       @default(1) @map("exchange_rate") @db.Decimal(18, 6)
+  vndAmount      Decimal       @map("vnd_amount") @db.Decimal(18, 2)
+  paymentMethod  PaymentMethod @default(BANK_TRANSFER) @map("payment_method")
+  paymentDate    DateTime      @map("payment_date") @db.Date
+  referenceNo    String?       @map("reference_no")
+  idempotencyKey String?       @unique @map("idempotency_key") @db.VarChar(128)
+  createdById    String?       @map("created_by_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  payable SupplierPayable @relation(fields: [payableId], references: [id])
+
+  @@index([payableId, paymentDate])
+  @@map("supplier_payments")
 }
 
 // =============================================================================

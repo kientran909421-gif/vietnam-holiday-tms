@@ -3,6 +3,9 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
+import { toErrorResponse } from "@/lib/api-error";
+import { isExpired } from "@/lib/validation";
+import { notify } from "@/lib/notify";
 import { recordAuditLog } from "@/lib/audit";
 
 const actionSchema = z.object({
@@ -67,8 +70,15 @@ export async function POST(
     } as const;
 
     const nextStatus = statusMap[action];
-    const updated = await prisma.quotation.update({
-      where: { id },
+    if (action !== "SUBMIT" && action !== "REJECT" && isExpired(quotation.validUntil)) {
+      return NextResponse.json(
+        { error: "Báo giá đã hết hạn hiệu lực. Vui lòng tạo phiên bản mới." },
+        { status: 409 }
+      );
+    }
+    // The status is part of the condition, so an edit or conversion made meanwhile wins.
+    const { count } = await prisma.quotation.updateMany({
+      where: { id, status: quotation.status, updatedAt: quotation.updatedAt },
       data: {
         status: nextStatus,
         ...(action === "APPROVE" && auth.session.employeeId
@@ -76,6 +86,13 @@ export async function POST(
           : {}),
       },
     });
+
+    if (count === 0) {
+      return NextResponse.json(
+        { error: "Báo giá vừa được người khác thay đổi. Vui lòng tải lại trang." },
+        { status: 409 }
+      );
+    }
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
@@ -86,9 +103,33 @@ export async function POST(
       newValues: { status: nextStatus, reason },
     });
 
-    return NextResponse.json({ quotation: updated });
+    if (action === "SUBMIT") {
+      await notify({
+        roles: ["SALES_MGR", "DIRECTOR"],
+        type: "QUOTATION_SUBMITTED",
+        title: `Báo giá ${quotation.code} chờ duyệt`,
+        message: quotation.title,
+        entityType: "Quotation",
+        entityId: id,
+      });
+    } else if (needsApprove) {
+      await notify({
+        employeeIds: [quotation.salesStaffId],
+        type: "QUOTATION_REVIEWED",
+        title: `Báo giá ${quotation.code}: ${action === "APPROVE" ? "đã duyệt" : "bị từ chối"}`,
+        message: reason || quotation.title,
+        severity: action === "APPROVE" ? "INFO" : "WARNING",
+        entityType: "Quotation",
+        entityId: id,
+      });
+    }
+
+    return NextResponse.json({ success: true, status: nextStatus });
   } catch (error) {
-    console.error("[POST /api/quotations/:id/approve]", error);
-    return NextResponse.json({ error: "Không thể cập nhật trạng thái báo giá." }, { status: 500 });
+    return toErrorResponse(
+      "[POST /api/quotations/:id/approve]",
+      error,
+      "Không thể cập nhật trạng thái báo giá."
+    );
   }
 }

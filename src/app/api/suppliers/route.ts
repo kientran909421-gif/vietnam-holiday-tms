@@ -1,47 +1,24 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { SupplierType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { generateCode } from "@/lib/code-generator";
+import { createSupplierSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const createSupplierSchema = z.object({
-  name: z.string().min(2),
-  supplierType: z.nativeEnum(SupplierType),
-  city: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
-  contactName: z.string().optional().nullable(),
-  phone: z.string().optional().nullable(),
-  email: z.string().email().optional().or(z.literal("")),
-  paymentTerms: z.string().optional().nullable(),
-  notes: z.string().optional().nullable(),
-});
 
 export async function GET() {
   const auth = await requireApiPermission("suppliers", "view");
   if (auth.error) return auth.error;
 
   try {
-    const [suppliers, serviceOrders] = await Promise.all([
-      prisma.supplier.findMany({
-        where: { deletedAt: null },
-        include: {
-          _count: { select: { services: true, serviceOrders: true, payables: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      }),
-      prisma.serviceOrder.findMany({
-        include: {
-          supplier: { select: { name: true, supplierType: true } },
-          departure: { select: { code: true, departureDate: true } },
-        },
-        orderBy: { createdAt: "desc" },
-        take: 100,
-      }),
-    ]);
-
-    return NextResponse.json({ suppliers, serviceOrders });
+    const suppliers = await prisma.supplier.findMany({
+      where: { deletedAt: null },
+      omit: { bankInfo: !["SUPER_ADMIN", "ACCOUNTANT", "OPS_MGR"].includes(auth.session.role) },
+      include: {
+        _count: { select: { services: true, serviceOrders: true, payables: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return NextResponse.json({ suppliers, permissions: auth.permissionMap });
   } catch (error) {
     console.error("[GET /api/suppliers]", error);
     return NextResponse.json({ error: "Không thể tải danh sách nhà cung cấp." }, { status: 500 });

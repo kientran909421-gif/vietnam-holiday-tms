@@ -16,11 +16,13 @@ import {
   TaskPhase,
   TaskPriority,
 } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "../src/lib/auth/password";
+import { assertDemoAllowed, readSeedPassword } from "./seed-env";
 
 const prisma = new PrismaClient();
 
 async function main() {
+  assertDemoAllowed();
   console.log("Seeding realistic VietNam Holiday demo operations data...");
 
   // Ensure base roles & departments exist
@@ -33,8 +35,8 @@ async function main() {
   const opsDept = await prisma.department.findUniqueOrThrow({ where: { code: "OPS" } });
 
   // 1. Director, Sales Manager & Ops Manager accounts
-  const directorPass = await bcrypt.hash("GiamDoc@2026!", 12);
-  const staffPass = await bcrypt.hash("VietNam@2026!", 12);
+  const directorPass = await hashPassword(readSeedPassword("SEED_DEMO_PASSWORD"));
+  const staffPass = directorPass;
 
   const directorUser = await prisma.user.upsert({
     where: { email: "giamdoc@vietnamholiday.vn" },

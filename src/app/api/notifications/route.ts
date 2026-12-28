@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth/session";
+import { getLiveSession } from "@/lib/auth/session";
 
 export async function GET() {
-  const session = await getSession();
+  const session = await getLiveSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -22,15 +23,18 @@ export async function GET() {
 }
 
 export async function PATCH(request: Request) {
-  const session = await getSession();
+  const session = await getLiveSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   try {
-    const { id } = await request.json();
+    const { id } = z
+      .object({ id: z.string().uuid().optional() })
+      .parse(await request.json());
     await prisma.notification.updateMany({
-      where: { id, userId: session.userId },
+      // Without an id every unread notification is marked as read.
+      where: { ...(id ? { id } : {}), userId: session.userId, isRead: false },
       data: { isRead: true, readAt: new Date() },
     });
     return NextResponse.json({ success: true });

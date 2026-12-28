@@ -1,23 +1,35 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { ExpenseCategory, Prisma, ServiceOrderStatus } from "@prisma/client";
+import { ExpenseCategory, ServiceOrderStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
+import { canSeeSupplierCosts, departureScope } from "@/lib/auth/scope-where";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { consumeBudget, dropPlannedCosts, lockDeparture } from "@/lib/operations/budget";
+import {
+  assertCurrencyRate,
+  currencyCodeSchema,
+  dateOnlySchema,
+  parseBody,
+  round2,
+  toDate,
+} from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
 const createOrderSchema = z.object({
   departureId: z.string().uuid(),
   supplierId: z.string().uuid(),
   serviceCategory: z.nativeEnum(ExpenseCategory),
-  serviceDateFrom: z.string().min(8),
-  serviceDateTo: z.string().min(8),
+  bookingId: z.string().uuid().optional().nullable(),
+  serviceDateFrom: dateOnlySchema,
+  serviceDateTo: dateOnlySchema,
   quantity: z.coerce.number().positive().default(1),
   unitCostOriginal: z.coerce.number().min(0),
-  currencyCode: z.string().length(3).default("VND"),
+  currencyCode: currencyCodeSchema.default("VND"),
   exchangeRate: z.coerce.number().positive().default(1),
-  cancellationDeadline: z.string().optional().nullable(),
+  cancellationDeadline: dateOnlySchema.optional().nullable(),
   notes: z.string().optional().nullable(),
 });
 
@@ -35,34 +47,9 @@ export async function GET() {
   if (auth.error) return auth.error;
 
   try {
-    const isGuide = auth.session.role === "GUIDE";
-    const departureWhere: Prisma.DepartureWhereInput = {
-      deletedAt: null,
-      ...(isGuide
-        ? {
-            guideAssignments: {
-              some: {
-                guideId: auth.session.guideId ?? "00000000-0000-0000-0000-000000000000",
-                status: { notIn: ["CANCELLED", "REPLACED"] },
-              },
-            },
-          }
-        : auth.scope === "ASSIGNED"
-        ? { opsStaffId: auth.session.employeeId ?? "00000000-0000-0000-0000-000000000000" }
-        : auth.scope === "DEPARTMENT"
-        ? {
-            opsStaffId: {
-              in:
-                auth.departmentEmployeeIds.length > 0
-                  ? auth.departmentEmployeeIds
-                  : ["00000000-0000-0000-0000-000000000000"],
-            },
-          }
-        : {}),
-    };
-
+    const showCost = canSeeSupplierCosts(auth);
     const orders = await prisma.serviceOrder.findMany({
-      where: { departure: departureWhere },
+      where: { departure: { AND: [{ deletedAt: null }, departureScope(auth)] } },
       select: {
         id: true,
         code: true,
@@ -74,9 +61,9 @@ export async function GET() {
         status: true,
         confirmationCode: true,
         cancellationDeadline: true,
-        plannedCostVnd: !isGuide,
-        unitCostOriginal: !isGuide,
-        currencyCode: !isGuide,
+        plannedCostVnd: showCost,
+        unitCostOriginal: showCost,
+        currencyCode: showCost,
         supplier: { select: { id: true, name: true, supplierType: true } },
         departure: { select: { id: true, code: true, isLocked: true } },
       },
@@ -96,88 +83,80 @@ export async function POST(request: Request) {
   if (auth.error) return auth.error;
 
   try {
-    const body = await request.json();
-    const parsed = createOrderSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || "Dữ liệu đặt dịch vụ không hợp lệ" },
-        { status: 400 }
-      );
-    }
+    const d = parseBody(createOrderSchema, await request.json(), "Dữ liệu đặt dịch vụ không hợp lệ");
+    assertCurrencyRate(d.currencyCode, d.exchangeRate);
+    const from = toDate(d.serviceDateFrom);
+    const to = toDate(d.serviceDateTo);
+    if (to < from) throw new ApiError(400, "Ngày kết thúc dịch vụ không được trước ngày bắt đầu.");
+    const originalAmount = round2(d.quantity * d.unitCostOriginal);
+    const plannedCostVnd = round2(d.quantity * d.unitCostOriginal * d.exchangeRate);
 
-    const d = parsed.data;
-    const departure = await prisma.departure.findUnique({ where: { id: d.departureId } });
-    if (!departure || departure.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
-    }
-    if (departure.isLocked) {
-      return NextResponse.json(
-        { error: "Chuyến tour đã chốt sổ quyết toán, không thể đặt thêm dịch vụ." },
-        { status: 409 }
-      );
-    }
+    const result = await prisma.$transaction(async (tx) => {
+      const departure = await lockDeparture(tx, d.departureId);
+      if (!departure || departure.deletedAt) {
+        throw new ApiError(404, "Không tìm thấy chuyến khởi hành.");
+      }
+      const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
+      if (scopeError) return { response: scopeError };
+      if (departure.isLocked || departure.status === "CANCELLED") {
+        throw new ApiError(409, "Chuyến tour đã hủy hoặc đã chốt sổ, không thể đặt thêm dịch vụ.");
+      }
+      const supplier = await tx.supplier.findUnique({ where: { id: d.supplierId } });
+      if (!supplier || supplier.deletedAt || !supplier.isActive) {
+        throw new ApiError(400, "Nhà cung cấp không tồn tại hoặc đã ngừng hợp tác.");
+      }
+      if (d.bookingId) {
+        const booking = await tx.booking.findFirst({
+          where: {
+            id: d.bookingId,
+            departureId: departure.id,
+            deletedAt: null,
+            status: { notIn: ["CANCELLED", "REFUNDED"] },
+          },
+        });
+        if (!booking) throw new ApiError(400, "Booking không thuộc chuyến này hoặc đã hủy.");
+      }
 
-    const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
-    if (scopeError) return scopeError;
-
-    const plannedCostVnd = Number(
-      (d.quantity * d.unitCostOriginal * d.exchangeRate).toFixed(2)
-    );
-
-    const order = await prisma.$transaction(async (tx) => {
-      const created = await tx.serviceOrder.create({
+      const order = await tx.serviceOrder.create({
         data: {
           code: generateCode("SO"),
-          departureId: d.departureId,
-          supplierId: d.supplierId,
+          departureId: departure.id,
+          bookingId: d.bookingId || null,
+          supplierId: supplier.id,
           serviceCategory: d.serviceCategory,
-          serviceDateFrom: new Date(d.serviceDateFrom),
-          serviceDateTo: new Date(d.serviceDateTo),
+          serviceDateFrom: from,
+          serviceDateTo: to,
           quantity: d.quantity,
           unitCostOriginal: d.unitCostOriginal,
           currencyCode: d.currencyCode,
           exchangeRate: d.exchangeRate,
           plannedCostVnd,
-          cancellationDeadline: d.cancellationDeadline
-            ? new Date(d.cancellationDeadline)
-            : null,
+          cancellationDeadline: d.cancellationDeadline ? toDate(d.cancellationDeadline) : null,
           status: "REQUESTED",
           notes: d.notes || null,
         },
       });
-
-      // BUG-07: Supersede ONLY generic quotation-budget PLANNED expenses (serviceOrderId: null, UNPAID)
-      // regardless of supplierId, without touching ACTUAL or other ServiceOrders' expenses.
-      await tx.expense.deleteMany({
-        where: {
-          departureId: d.departureId,
-          category: d.serviceCategory,
-          expenseStage: "PLANNED",
-          paymentStatus: "UNPAID",
-          serviceOrderId: null,
-          notes: { startsWith: "[Dự toán từ" },
-        },
-      });
-
       await tx.expense.create({
         data: {
           voucherNo: generateCode("EXP"),
-          departureId: d.departureId,
-          serviceOrderId: created.id,
-          supplierId: d.supplierId,
+          departureId: departure.id,
+          serviceOrderId: order.id,
+          supplierId: supplier.id,
+          budgetReplacedVnd: await consumeBudget(tx, departure.id, d.serviceCategory, plannedCostVnd),
           category: d.serviceCategory,
           expenseStage: "PLANNED",
           currencyCode: d.currencyCode,
-          originalAmount: Number((d.quantity * d.unitCostOriginal).toFixed(2)),
+          originalAmount,
           exchangeRate: d.exchangeRate,
           vndAmount: plannedCostVnd,
-          incurredDate: new Date(d.serviceDateFrom),
-          notes: `Dự toán từ đơn đặt dịch vụ ${created.code}`,
+          incurredDate: from,
+          notes: `Dự toán từ đơn đặt dịch vụ ${order.code}`,
         },
       });
-
-      return created;
+      return { order };
     });
+    if (result.response) return result.response;
+    const { order } = result;
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
@@ -186,88 +165,80 @@ export async function POST(request: Request) {
       action: "CREATE",
       newValues: { code: order.code, plannedCostVnd },
     });
-
     return NextResponse.json({ order }, { status: 201 });
   } catch (error) {
-    console.error("[POST /api/service-orders]", error);
-    return NextResponse.json({ error: "Không thể đặt dịch vụ nhà cung cấp." }, { status: 500 });
+    return toErrorResponse(
+      "[POST /api/service-orders]",
+      error,
+      "Không thể đặt dịch vụ nhà cung cấp."
+    );
   }
 }
 
-/**
- * PATCH /api/service-orders — Resolves BUG-02 (IDOR & GUIDE block) and BUG-06 (Cancelled ServiceOrder cleans PLANNED Expense)
- */
+const ORDER_TRANSITIONS: Record<ServiceOrderStatus, ServiceOrderStatus[]> = {
+  DRAFT: ["REQUESTED", "CANCELLED"],
+  REQUESTED: ["CONFIRMED", "CANCELLED"],
+  CONFIRMED: ["COMPLETED", "CANCELLED"],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
+/** Cancelling an order removes its unpaid planned cost and gives the quotation budget back. */
 export async function PATCH(request: Request) {
   const auth = await requireApiPermission("operations", "edit");
   if (auth.error) return auth.error;
 
   try {
-    const body = await request.json();
-    const parsed = patchOrderSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json({ error: "Dữ liệu không hợp lệ" }, { status: 400 });
-    }
+    const d = parseBody(patchOrderSchema, await request.json());
 
-    const existing = await prisma.serviceOrder.findUnique({
-      where: { id: parsed.data.id },
-      include: {
-        departure: { select: { id: true, opsStaffId: true, isLocked: true, deletedAt: true } },
-      },
-    });
-
-    if (!existing || existing.departure.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy đơn đặt dịch vụ." }, { status: 404 });
-    }
-
-    // BUG-02: Enforce DataScope & block GUIDE
-    const scopeError = assertDepartureOpsScope(auth, existing.departure.opsStaffId);
-    if (scopeError) return scopeError;
-
-    if (existing.departure.isLocked) {
-      return NextResponse.json(
-        { error: "Chuyến tour đã chốt sổ quyết toán, không thể cập nhật đơn dịch vụ." },
-        { status: 409 }
-      );
-    }
-
-    const updated = await prisma.$transaction(async (tx) => {
-      const order = await tx.serviceOrder.update({
-        where: { id: existing.id },
-        data: {
-          status: parsed.data.status,
-          ...(parsed.data.confirmationCode !== undefined
-            ? { confirmationCode: parsed.data.confirmationCode }
-            : {}),
-        },
+    const result = await prisma.$transaction(async (tx) => {
+      const found = await tx.serviceOrder.findUnique({
+        where: { id: d.id },
+        select: { departureId: true },
       });
-
-      // BUG-06: When ServiceOrder is CANCELLED, remove ONLY its linked UNPAID PLANNED Expense
-      // Never touch ACTUAL expenses, paid expenses, or other service orders.
-      if (parsed.data.status === "CANCELLED") {
-        await tx.expense.deleteMany({
-          where: {
-            serviceOrderId: existing.id,
-            expenseStage: "PLANNED",
-            paymentStatus: "UNPAID",
-          },
-        });
+      const departure = found && (await lockDeparture(tx, found.departureId));
+      if (!departure || departure.deletedAt) {
+        throw new ApiError(404, "Không tìm thấy đơn đặt dịch vụ.");
+      }
+      const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
+      if (scopeError) return { response: scopeError };
+      if (departure.isLocked) {
+        throw new ApiError(409, "Chuyến tour đã chốt sổ quyết toán, không thể cập nhật đơn dịch vụ.");
       }
 
-      return order;
+      const existing = await tx.serviceOrder.findUniqueOrThrow({ where: { id: d.id } });
+      if (existing.status !== d.status && !ORDER_TRANSITIONS[existing.status].includes(d.status)) {
+        throw new ApiError(409, `Không thể chuyển đơn dịch vụ từ '${existing.status}' sang '${d.status}'.`);
+      }
+      const order = await tx.serviceOrder.update({
+        where: { id: d.id },
+        data: {
+          status: d.status,
+          ...(d.confirmationCode !== undefined ? { confirmationCode: d.confirmationCode } : {}),
+        },
+      });
+      if (d.status === "CANCELLED" && existing.status !== "CANCELLED") {
+        await dropPlannedCosts(
+          tx,
+          departure.id,
+          { serviceOrderId: d.id },
+          departure.status !== "CANCELLED"
+        );
+      }
+      return { existing, order };
     });
+    if (result.response) return result.response;
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
       entityType: "ServiceOrder",
-      entityId: updated.id,
+      entityId: d.id,
       action: "UPDATE_STATUS",
-      oldValues: { status: existing.status },
-      newValues: { status: updated.status },
+      oldValues: { status: result.existing.status },
+      newValues: { status: result.order.status },
     });
-
-    return NextResponse.json({ order: updated });
+    return NextResponse.json({ order: result.order });
   } catch (error) {
-    console.error("[PATCH /api/service-orders]", error);
-    return NextResponse.json({ error: "Không thể cập nhật đơn dịch vụ." }, { status: 500 });
+    return toErrorResponse("[PATCH /api/service-orders]", error, "Không thể cập nhật đơn dịch vụ.");
   }
 }

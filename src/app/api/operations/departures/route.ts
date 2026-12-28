@@ -3,6 +3,12 @@ import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
+import {
+  bookingScope,
+  canSeeSupplierCosts,
+  departureScope,
+  withoutCosts,
+} from "@/lib/auth/scope-where";
 
 export async function GET(request: Request) {
   const auth = await requireApiPermission("operations", "view");
@@ -11,34 +17,18 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const bl = searchParams.get("businessLine");
-    const isGuide = auth.session.role === "GUIDE";
     const canSeeFinance = canViewCostAndProfit(auth.session.role);
 
+    const canDispatch = Boolean(auth.permissionMap["operations:edit"]);
     const where: Prisma.DepartureWhereInput = {
-      deletedAt: null,
-      ...(bl === "DOMESTIC" || bl === "INBOUND"
-        ? { businessLine: bl as BusinessLine }
-        : {}),
-      // Strict Row-Level Data Scope Enforcement
-      ...(isGuide
-        ? {
-            guideAssignments: {
-              some: {
-                guideId: auth.session.guideId ?? "00000000-0000-0000-0000-000000000000",
-                status: { notIn: ["CANCELLED", "REPLACED"] },
-              },
-            },
-          }
-        : auth.scope === "ASSIGNED" && auth.session.employeeId
-        ? { opsStaffId: auth.session.employeeId }
-        : auth.scope === "OWN" && auth.session.employeeId
-        ? { bookings: { some: { salesStaffId: auth.session.employeeId } } }
-        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-        ? { bookings: { some: { salesStaffId: { in: auth.departmentEmployeeIds } } } }
-        : {}),
+      AND: [
+        { deletedAt: null },
+        bl === "DOMESTIC" || bl === "INBOUND" ? { businessLine: bl as BusinessLine } : {},
+        departureScope(auth),
+      ],
     };
 
-    const [departuresRaw, guides, vehicles, suppliers] = await Promise.all([
+    const [departures, guides, vehicles, suppliers, opsStaff] = await Promise.all([
       prisma.departure.findMany({
         where,
         include: {
@@ -57,7 +47,7 @@ export async function GET(request: Request) {
             include: { supplier: { select: { id: true, name: true, supplierType: true } } },
           },
           bookings: {
-            where: { deletedAt: null },
+            where: { AND: [{ deletedAt: null }, bookingScope(auth)] },
             select: {
               id: true,
               code: true,
@@ -74,47 +64,46 @@ export async function GET(request: Request) {
         orderBy: { departureDate: "asc" },
         take: 150,
       }),
-      isGuide
+      !canDispatch
         ? Promise.resolve([])
         : prisma.guide.findMany({
             where: { deletedAt: null, status: "ACTIVE" },
             include: { languages: true },
             orderBy: { fullName: "asc" },
           }),
-      isGuide
+      !canDispatch
         ? Promise.resolve([])
         : prisma.vehicle.findMany({
             where: { deletedAt: null, status: "AVAILABLE" },
             orderBy: { seatCapacity: "asc" },
           }),
-      isGuide
+      !canDispatch
         ? Promise.resolve([])
         : prisma.supplier.findMany({
             where: { deletedAt: null, isActive: true },
             select: { id: true, code: true, name: true, supplierType: true },
             orderBy: { name: "asc" },
           }),
+      auth.permissionMap["operations:approve"]
+        ? prisma.employee.findMany({
+            where: {
+              deletedAt: null,
+              status: "ACTIVE",
+              user: { isActive: true, role: { code: { in: ["OPS_STAFF", "OPS_MGR"] } } },
+            },
+            select: { id: true, fullName: true },
+            orderBy: { fullName: "asc" },
+          })
+        : Promise.resolve([]),
     ]);
 
-    // DTO field sanitization: strip sensitive pricing for GUIDE role
-    const departures = isGuide
-      ? departuresRaw.map((d) => ({
-          ...d,
-          serviceOrders: d.serviceOrders.map((so) => ({
-            id: so.id,
-            code: so.code,
-            serviceCategory: so.serviceCategory,
-            status: so.status,
-            supplier: so.supplier,
-          })),
-        }))
-      : departuresRaw;
-
     return NextResponse.json({
-      departures,
+      departures: canSeeSupplierCosts(auth) ? departures : withoutCosts(departures),
       guides,
       vehicles,
       suppliers,
+      opsStaff,
+      permissions: auth.permissionMap,
       appliedScope: auth.scope,
     });
   } catch (error) {

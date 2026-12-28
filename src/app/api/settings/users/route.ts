@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { generateCode } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
+import { hashPassword, newPasswordSchema } from "@/lib/auth/password";
 
 const createUserSchema = z.object({
   email: z.string().email("Email không hợp lệ"),
-  password: z.string().min(8, "Mật khẩu tối thiểu 8 ký tự"),
+  password: newPasswordSchema,
   fullName: z.string().min(2, "Vui lòng nhập họ tên"),
   roleId: z.string().uuid("Vui lòng chọn vai trò"),
   departmentId: z.string().uuid("Vui lòng chọn phòng ban"),
@@ -90,7 +90,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Email này đã tồn tại trong hệ thống." }, { status: 409 });
     }
 
-    const passwordHash = await bcrypt.hash(d.password, 12);
+    const passwordHash = await hashPassword(d.password);
 
     const created = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
@@ -193,6 +193,7 @@ export async function PATCH(request: Request) {
       data: {
         ...(roleId ? { roleId } : {}),
         ...(typeof isActive === "boolean" ? { isActive } : {}),
+        ...(isActive === false ? { sessionVersion: { increment: 1 } } : {}),
       },
       include: { role: true },
     });
@@ -315,7 +316,7 @@ export async function DELETE(request: Request) {
         }
         await tx.user.update({
           where: { id: userId },
-          data: { isActive: false, email: archivedEmail },
+          data: { isActive: false, email: archivedEmail, sessionVersion: { increment: 1 } },
         });
       });
     } else {

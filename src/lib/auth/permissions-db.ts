@@ -1,6 +1,6 @@
 import type { DataScope, RoleCode } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { RBAC_MATRIX, type ActionKey, type ModuleKey } from "./rbac";
+import type { ActionKey, ModuleKey } from "./rbac";
 
 export interface LiveUserAuthContext {
   userId: string;
@@ -9,6 +9,7 @@ export interface LiveUserAuthContext {
   role: RoleCode;
   roleId: string;
   isActive: boolean;
+  sessionVersion: number;
   employeeId?: string;
   departmentId?: string;
   guideId?: string;
@@ -40,21 +41,9 @@ export async function getLiveUserAuth(userId: string): Promise<LiveUserAuthConte
 
   const permissionMap: Record<string, DataScope> = {};
 
-  if (user.role.permissions.length > 0) {
-    for (const rp of user.role.permissions) {
-      permissionMap[rp.permission.code] = rp.dataScope;
-    }
-  } else {
-    // Fallback to static matrix only if DB role_permissions has not been seeded yet
-    const fallback = RBAC_MATRIX[user.role.code];
-    if (fallback) {
-      for (const [mod, rule] of Object.entries(fallback)) {
-        if (!rule) continue;
-        for (const act of rule.actions) {
-          permissionMap[`${mod}:${act}`] = rule.scope;
-        }
-      }
-    }
+  // A role without rows has no access. The static matrix is only used for seeding.
+  for (const rp of user.role.permissions) {
+    permissionMap[rp.permission.code] = rp.dataScope;
   }
 
   return {
@@ -64,6 +53,7 @@ export async function getLiveUserAuth(userId: string): Promise<LiveUserAuthConte
     role: user.role.code,
     roleId: user.roleId,
     isActive: user.isActive,
+    sessionVersion: user.sessionVersion,
     employeeId: user.employee?.id,
     departmentId: user.employee?.departmentId,
     guideId: user.guide?.id,

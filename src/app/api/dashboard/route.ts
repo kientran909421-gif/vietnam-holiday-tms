@@ -3,6 +3,8 @@ import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma, isDatabaseConfigured } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
+import { bookingScope, departureScope, NO_ID, quotationScope } from "@/lib/auth/scope-where";
+import { dateOnlySchema, toDate, todayInVietnam } from "@/lib/validation";
 
 export async function GET(request: Request) {
   const auth = await requireApiPermission("dashboard", "view");
@@ -26,35 +28,47 @@ export async function GET(request: Request) {
         ? (blParam as BusinessLine)
         : undefined;
 
-    const dateFilter: Prisma.DateTimeFilter = {};
-    if (fromParam) dateFilter.gte = new Date(fromParam);
-    if (toParam) dateFilter.lte = new Date(toParam);
+    for (const value of [fromParam, toParam]) {
+      if (value && !dateOnlySchema.safeParse(value).success) {
+        return NextResponse.json({ error: "Ngày lọc không hợp lệ." }, { status: 400 });
+      }
+    }
+    const dateRange =
+      fromParam || toParam
+        ? {
+            departureDate: {
+              ...(fromParam ? { gte: toDate(fromParam.slice(0, 10)) } : {}),
+              ...(toParam ? { lte: toDate(toParam.slice(0, 10)) } : {}),
+            },
+          }
+        : {};
+    const line = businessLineFilter ? { businessLine: businessLineFilter } : {};
 
     const bookingWhere: Prisma.BookingWhereInput = {
-      deletedAt: null,
-      status: { notIn: ["CANCELLED", "REFUNDED"] },
-      ...(businessLineFilter ? { businessLine: businessLineFilter } : {}),
-      ...(fromParam || toParam ? { departureDate: dateFilter } : {}),
-      ...(auth.scope === "OWN" && auth.session.employeeId
-        ? { salesStaffId: auth.session.employeeId }
-        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
-        : auth.scope === "ASSIGNED" && auth.session.employeeId
-        ? { departure: { opsStaffId: auth.session.employeeId } }
-        : {}),
+      AND: [
+        { deletedAt: null, status: { notIn: ["CANCELLED", "REFUNDED"] }, ...line, ...dateRange },
+        bookingScope(auth),
+      ],
     };
-
+    /** Alerts look at the coming days, so they ignore the chosen period. */
     const departureWhere: Prisma.DepartureWhereInput = {
-      deletedAt: null,
-      ...(businessLineFilter ? { businessLine: businessLineFilter } : {}),
-      ...(auth.scope === "ASSIGNED" && auth.session.employeeId
-        ? { opsStaffId: auth.session.employeeId }
-        : {}),
+      AND: [{ deletedAt: null, ...line }, departureScope(auth)],
+    };
+    const costWhere: Prisma.DepartureWhereInput = { AND: [departureWhere, dateRange] };
+    const quotationWhere: Prisma.QuotationWhereInput = {
+      AND: [{ deletedAt: null, ...line }, quotationScope(auth)],
     };
 
+    const showProfit = canViewCostAndProfit(auth.session.role);
     const now = new Date();
-    const in14Days = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
-    const in3Days = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+    const today = todayInVietnam(now);
+    const in14Days = new Date(today.getTime() + 14 * 86_400_000);
+    const in3Days = new Date(today.getTime() + 3 * 86_400_000);
+    const upcoming: Prisma.DepartureWhereInput = {
+      status: { in: ["PLANNED", "CONFIRMED"] },
+      departureDate: { gte: today, lte: in14Days },
+    };
+    const openDebt: Prisma.EnumReceivableStatusFilter = { in: ["OPEN", "PARTIAL", "OVERDUE"] };
 
     const [
       bookingAgg,
@@ -80,94 +94,99 @@ export async function GET(request: Request) {
         _count: { id: true },
       }),
       prisma.booking.aggregate({
-        where: { ...bookingWhere, businessLine: "DOMESTIC" },
+        where: { AND: [bookingWhere, { businessLine: "DOMESTIC" }] },
         _sum: { totalAmountVnd: true },
       }),
       prisma.booking.aggregate({
-        where: { ...bookingWhere, businessLine: "INBOUND" },
+        where: { AND: [bookingWhere, { businessLine: "INBOUND" }] },
         _sum: { totalAmountVnd: true },
       }),
       prisma.expense.aggregate({
         where: {
           expenseStage: "PLANNED",
-          ...(businessLineFilter ? { departure: { businessLine: businessLineFilter } } : {}),
+          departure: costWhere,
         },
         _sum: { vndAmount: true },
       }),
       prisma.expense.aggregate({
         where: {
           expenseStage: "ACTUAL",
-          ...(businessLineFilter ? { departure: { businessLine: businessLineFilter } } : {}),
+          departure: costWhere,
         },
         _sum: { vndAmount: true },
       }),
       prisma.departure.count({
-        where: { ...departureWhere, status: "OPERATING" },
+        where: { AND: [departureWhere, { status: "OPERATING" }] },
       }),
       prisma.departure.count({
-        where: {
-          ...departureWhere,
-          status: { in: ["PLANNED", "CONFIRMED"] },
-          departureDate: { gte: now, lte: in14Days },
-        },
+        where: { AND: [departureWhere, upcoming] },
       }),
       prisma.customerReceivable.aggregate({
-        where: { status: { in: ["OPEN", "PARTIAL", "OVERDUE"] } },
+        where: { status: openDebt, booking: bookingWhere },
         _sum: { outstandingVnd: true },
       }),
       prisma.supplierPayable.aggregate({
-        where: { status: { in: ["OPEN", "PARTIAL", "OVERDUE"] } },
+        where: { status: openDebt, departure: costWhere },
         _sum: { outstandingVnd: true },
       }),
       prisma.departure.count({
         where: {
-          ...departureWhere,
-          status: { in: ["PLANNED", "CONFIRMED"] },
-          departureDate: { gte: now, lte: in14Days },
+          AND: [departureWhere, upcoming],
           guideAssignments: { none: { status: { notIn: ["CANCELLED", "REPLACED"] } } },
         },
       }),
       prisma.departure.count({
         where: {
-          ...departureWhere,
-          status: { in: ["PLANNED", "CONFIRMED"] },
-          departureDate: { gte: now, lte: in14Days },
+          AND: [departureWhere, upcoming],
           vehicleAssignments: { none: { status: { notIn: ["CANCELLED", "REPLACED"] } } },
         },
       }),
       prisma.serviceOrder.count({
         where: {
           status: { in: ["DRAFT", "REQUESTED"] },
-          ...(businessLineFilter ? { departure: { businessLine: businessLineFilter } } : {}),
+          departure: departureWhere,
         },
       }),
       prisma.booking.count({
         where: {
-          ...bookingWhere,
+          AND: [bookingWhere],
           status: { in: ["CONFIRMED", "PARTIALLY_PAID"] },
           balanceDueOriginal: { gt: 0 },
         },
       }),
       prisma.quotation.count({
         where: {
-          deletedAt: null,
+          AND: [quotationWhere],
           status: { in: ["SENT", "APPROVED"] },
-          validUntil: { gte: now, lte: in3Days },
-          ...(businessLineFilter ? { businessLine: businessLineFilter } : {}),
+          validUntil: { gte: today, lte: in3Days },
         },
       }),
       prisma.customerReceivable.count({
-        where: { status: "OVERDUE" },
+        where: { status: openDebt, dueDate: { lt: today }, booking: bookingWhere },
       }),
       prisma.operationTask.count({
         where: {
           status: { in: ["TODO", "IN_PROGRESS", "BLOCKED"] },
-          dueDate: { lt: now },
+          dueDate: { lt: today },
+          ...(auth.scope === "ALL"
+            ? {}
+            : {
+                OR: [
+                  { departure: departureWhere },
+                  {
+                    assignedToId: {
+                      in:
+                        auth.scope === "DEPARTMENT"
+                          ? auth.departmentEmployeeIds
+                          : [auth.session.employeeId ?? NO_ID],
+                    },
+                  },
+                ],
+              }),
         },
       }),
     ]);
 
-    const showProfit = canViewCostAndProfit(auth.session.role);
     const totalRevenue = Number(bookingAgg._sum.totalAmountVnd ?? 0);
     const domesticRevenue = Number(domesticRevAgg._sum.totalAmountVnd ?? 0);
     const inboundRevenue = Number(inboundRevAgg._sum.totalAmountVnd ?? 0);
@@ -231,7 +250,8 @@ export async function GET(request: Request) {
         totalRevenue,
         domesticRevenue,
         inboundRevenue,
-        totalCost: showProfit ? actualCost || plannedCost : null,
+        plannedCost: showProfit ? plannedCost : null,
+        actualCost: showProfit ? actualCost : null,
         estimatedProfit: showProfit ? totalRevenue - plannedCost : null,
         actualProfit: showProfit ? totalRevenue - actualCost : null,
         totalBookings: bookingAgg._count.id,
@@ -239,7 +259,7 @@ export async function GET(request: Request) {
         operatingTours,
         upcomingTours,
         customerReceivables: Number(arAgg._sum.outstandingVnd ?? 0),
-        supplierPayables: Number(apAgg._sum.outstandingVnd ?? 0),
+        supplierPayables: showProfit ? Number(apAgg._sum.outstandingVnd ?? 0) : null,
       },
       revenueByBusinessLine: [
         { name: "Nội địa (Domestic)", revenue: domesticRevenue },
@@ -253,7 +273,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         error:
-          "Không thể truy vấn dữ liệu từ PostgreSQL. Hãy đảm bảo database đang chạy và đã thực hiện prisma db push.",
+          "Không thể tải số liệu tổng quan. Vui lòng thử lại.",
       },
       { status: 500 }
     );

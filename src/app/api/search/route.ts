@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth/session";
+import { getLiveSession, toSessionUser } from "@/lib/auth/session";
+import type { ModuleKey } from "@/lib/auth/rbac";
+import {
+  bookingScope,
+  customerScope,
+  departureScope,
+  quotationScope,
+  type ScopeContext,
+} from "@/lib/auth/scope-where";
 import {
   checkLivePermission,
   getDepartmentEmployeeIds,
-  getLiveUserAuth,
 } from "@/lib/auth/permissions-db";
 
 /**
@@ -14,13 +21,8 @@ import {
  * - Returns only minimal non-sensitive fields
  */
 export async function GET(request: Request) {
-  const session = await getSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const live = await getLiveUserAuth(session.userId);
-  if (!live || !live.isActive) {
+  const live = await getLiveSession();
+  if (!live) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -31,30 +33,25 @@ export async function GET(request: Request) {
   }
 
   try {
-    const bookingScope = checkLivePermission(live, "bookings", "view");
-    const quoteScope = checkLivePermission(live, "quotations", "view");
-    const tourScope = checkLivePermission(live, "tours", "view");
-    const crmScope = checkLivePermission(live, "crm", "view");
-    const opsScope = checkLivePermission(live, "operations", "view");
-    const supplierScope = checkLivePermission(live, "suppliers", "view");
-
-    const needsDept = [bookingScope, quoteScope, crmScope, opsScope].includes("DEPARTMENT");
-    const deptIds = needsDept ? await getDepartmentEmployeeIds(live.departmentId) : [];
-    const safeEmpId = live.employeeId ?? "00000000-0000-0000-0000-000000000000";
-    const safeDeptIds = deptIds.length > 0 ? deptIds : ["00000000-0000-0000-0000-000000000000"];
+    const session = toSessionUser(live);
+    const departmentEmployeeIds = await getDepartmentEmployeeIds(live.departmentId);
+    const context = (module: ModuleKey): ScopeContext | null => {
+      const scope = checkLivePermission(live, module, "view");
+      return scope && { scope, session, departmentEmployeeIds };
+    };
+    const bookingCtx = context("bookings");
+    const quoteCtx = context("quotations");
+    const tourCtx = context("tours");
+    const crmCtx = context("crm");
+    const opsCtx = context("operations");
+    const supplierCtx = context("suppliers");
 
     const [bookings, quotations, tours, customers, departures, suppliers] = await Promise.all([
-      bookingScope
+      bookingCtx
         ? prisma.booking.findMany({
             where: {
               deletedAt: null,
-              ...(bookingScope === "OWN"
-                ? { salesStaffId: safeEmpId }
-                : bookingScope === "DEPARTMENT"
-                ? { salesStaffId: { in: safeDeptIds } }
-                : bookingScope === "ASSIGNED"
-                ? { departure: { opsStaffId: safeEmpId } }
-                : {}),
+              AND: [bookingScope(bookingCtx)],
               OR: [
                 { code: { contains: q, mode: "insensitive" } },
                 { tour: { name: { contains: q, mode: "insensitive" } } },
@@ -64,17 +61,11 @@ export async function GET(request: Request) {
             take: 5,
           })
         : Promise.resolve([]),
-      quoteScope
+      quoteCtx
         ? prisma.quotation.findMany({
             where: {
               deletedAt: null,
-              ...(quoteScope === "OWN"
-                ? { salesStaffId: safeEmpId }
-                : quoteScope === "DEPARTMENT"
-                ? { salesStaffId: { in: safeDeptIds } }
-                : quoteScope === "ASSIGNED"
-                ? { salesStaffId: safeEmpId }
-                : {}),
+              AND: [quotationScope(quoteCtx)],
               OR: [
                 { code: { contains: q, mode: "insensitive" } },
                 { title: { contains: q, mode: "insensitive" } },
@@ -84,21 +75,13 @@ export async function GET(request: Request) {
             take: 4,
           })
         : Promise.resolve([]),
-      tourScope
+      tourCtx
         ? prisma.tour.findMany({
             where: {
               deletedAt: null,
               ...(live.role === "GUIDE"
                 ? {
-                    departures: {
-                      some: {
-                        guideAssignments: {
-                          some: {
-                            guideId: live.guideId ?? "00000000-0000-0000-0000-000000000000",
-                          },
-                        },
-                      },
-                    },
+                    departures: { some: departureScope(tourCtx) },
                   }
                 : {}),
               OR: [
@@ -110,17 +93,11 @@ export async function GET(request: Request) {
             take: 4,
           })
         : Promise.resolve([]),
-      crmScope
+      crmCtx
         ? prisma.customer.findMany({
             where: {
               deletedAt: null,
-              ...(crmScope === "OWN"
-                ? { assignedSalesId: safeEmpId }
-                : crmScope === "DEPARTMENT"
-                ? { assignedSalesId: { in: safeDeptIds } }
-                : crmScope === "ASSIGNED"
-                ? { bookings: { some: { departure: { opsStaffId: safeEmpId } } } }
-                : {}),
+              AND: [customerScope(crmCtx)],
               OR: [
                 { fullName: { contains: q, mode: "insensitive" } },
                 { code: { contains: q, mode: "insensitive" } },
@@ -131,23 +108,11 @@ export async function GET(request: Request) {
             take: 4,
           })
         : Promise.resolve([]),
-      opsScope
+      opsCtx
         ? prisma.departure.findMany({
             where: {
               deletedAt: null,
-              ...(live.role === "GUIDE"
-                ? {
-                    guideAssignments: {
-                      some: { guideId: live.guideId ?? "00000000-0000-0000-0000-000000000000" },
-                    },
-                  }
-                : opsScope === "ASSIGNED"
-                ? { opsStaffId: safeEmpId }
-                : opsScope === "DEPARTMENT"
-                ? { bookings: { some: { salesStaffId: { in: safeDeptIds } } } }
-                : opsScope === "OWN"
-                ? { bookings: { some: { salesStaffId: safeEmpId } } }
-                : {}),
+              AND: [departureScope(opsCtx)],
               OR: [
                 { code: { contains: q, mode: "insensitive" } },
                 { tour: { name: { contains: q, mode: "insensitive" } } },
@@ -157,7 +122,7 @@ export async function GET(request: Request) {
             take: 4,
           })
         : Promise.resolve([]),
-      supplierScope
+      supplierCtx
         ? prisma.supplier.findMany({
             where: {
               deletedAt: null,

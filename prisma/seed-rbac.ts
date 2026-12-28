@@ -1,5 +1,6 @@
 import { PrismaClient, RoleCode, DataScope } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "../src/lib/auth/password";
+import { assertDemoAllowed, readSeedPassword } from "./seed-env";
 import { RBAC_MATRIX, type ActionKey, type ModuleKey } from "../src/lib/auth/rbac";
 
 const prisma = new PrismaClient();
@@ -56,8 +57,12 @@ async function main() {
     const roleId = roleByCode.get(roleCode);
     if (!roleId) continue;
 
-    // Clear and re-sync role_permissions cleanly
-    await prisma.rolePermission.deleteMany({ where: { roleId } });
+    // Keep permissions edited in the app. "--reset" puts the default matrix back.
+    if (process.argv.includes("--reset")) {
+      await prisma.rolePermission.deleteMany({ where: { roleId } });
+    } else if ((await prisma.rolePermission.count({ where: { roleId } })) > 0) {
+      continue;
+    }
 
     const rows: Array<{ roleId: string; permissionId: string; dataScope: DataScope }> = [];
     for (const [mod, rule] of Object.entries(moduleRules) as Array<
@@ -77,8 +82,13 @@ async function main() {
     }
   }
 
-  // 3. Ensure complete 9-role accounts exist for testing every single role
-  const passHash = await bcrypt.hash("VietNam@2026!", 12);
+  // 3. Sample accounts for the other roles, only with "--demo"
+  if (!process.argv.includes("--demo")) {
+    console.log("RBAC sync complete (no sample accounts; pass --demo to add them).");
+    return;
+  }
+  assertDemoAllowed();
+  const passHash = await hashPassword(readSeedPassword("SEED_DEMO_PASSWORD"));
   const salesDomDept = await prisma.department.findUniqueOrThrow({ where: { code: "SALES_DOM" } });
   const opsDept = await prisma.department.findUniqueOrThrow({ where: { code: "OPS" } });
   const finDept = await prisma.department.findUniqueOrThrow({ where: { code: "FIN" } });

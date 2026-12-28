@@ -3,6 +3,9 @@ import { z } from "zod";
 import { TaskPhase, TaskPriority, TaskStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { employeeScope } from "@/lib/auth/scope-where";
+import { dateOnlySchema, toDate } from "@/lib/validation";
+import { notify } from "@/lib/notify";
 import { recordAuditLog } from "@/lib/audit";
 
 const createTaskSchema = z.object({
@@ -13,7 +16,7 @@ const createTaskSchema = z.object({
   assignedToId: z.string().uuid().optional().nullable(),
   phase: z.nativeEnum(TaskPhase).default("PRE_TOUR"),
   priority: z.nativeEnum(TaskPriority).default("MEDIUM"),
-  dueDate: z.string().optional().nullable(),
+  dueDate: dateOnlySchema.optional().nullable().or(z.literal("")),
 });
 
 const patchTaskSchema = z.object({
@@ -41,7 +44,7 @@ export async function GET() {
 
     const [employees, tasks] = await Promise.all([
       prisma.employee.findMany({
-        where: { deletedAt: null },
+        where: { AND: [{ deletedAt: null }, employeeScope(auth)] },
         include: {
           department: true,
           user: { select: { email: true, role: { select: { code: true, name: true } } } },
@@ -60,7 +63,7 @@ export async function GET() {
       }),
     ]);
 
-    return NextResponse.json({ employees, tasks });
+    return NextResponse.json({ employees, tasks, permissions: auth.permissionMap });
   } catch (error) {
     console.error("[GET /api/tasks]", error);
     return NextResponse.json({ error: "Không thể tải danh sách nhân sự & công việc." }, { status: 500 });
@@ -82,16 +85,28 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
+    const assigneeId = d.assignedToId || auth.session.employeeId || null;
+    if (assigneeId) {
+      const assignee = await prisma.employee.findFirst({
+        where: { AND: [{ id: assigneeId, deletedAt: null }, employeeScope(auth)] },
+      });
+      if (!assignee) {
+        return NextResponse.json(
+          { error: "Chỉ giao được việc cho nhân viên trong phạm vi quản lý của bạn." },
+          { status: 403 }
+        );
+      }
+    }
     const task = await prisma.operationTask.create({
       data: {
         title: d.title.trim(),
         description: d.description || null,
         departureId: d.departureId || null,
         bookingId: d.bookingId || null,
-        assignedToId: d.assignedToId || auth.session.employeeId || null,
+        assignedToId: assigneeId,
         phase: d.phase,
         priority: d.priority,
-        dueDate: d.dueDate ? new Date(d.dueDate) : null,
+        dueDate: d.dueDate ? toDate(d.dueDate) : null,
       },
     });
 
@@ -102,6 +117,18 @@ export async function POST(request: Request) {
       action: "CREATE",
       newValues: { title: task.title, phase: task.phase },
     });
+
+    if (assigneeId && assigneeId !== auth.session.employeeId) {
+      await notify({
+        employeeIds: [assigneeId],
+        type: "TASK_ASSIGNED",
+        title: "Bạn được giao công việc mới",
+        message: task.title,
+        severity: task.priority === "URGENT" ? "WARNING" : "INFO",
+        entityType: "OperationTask",
+        entityId: task.id,
+      });
+    }
 
     return NextResponse.json({ task }, { status: 201 });
   } catch (error) {

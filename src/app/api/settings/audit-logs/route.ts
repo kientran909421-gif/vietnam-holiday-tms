@@ -22,6 +22,9 @@ export async function GET(request: Request) {
                   "UPDATE_USER_SECURITY",
                   "UPDATE_ROLE_PERMISSION",
                   "CREATE_USER",
+                  "DELETE_USER",
+                  "CHANGE_PASSWORD",
+                  "RESET_PASSWORD",
                 ],
               },
             }

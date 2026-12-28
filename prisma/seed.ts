@@ -1,5 +1,6 @@
 import { PrismaClient, RoleCode, BusinessLine } from "@prisma/client";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "../src/lib/auth/password";
+import { readSeedPassword } from "./seed-env";
 
 const prisma = new PrismaClient();
 
@@ -103,22 +104,17 @@ async function main() {
     });
   }
 
-  // 6. Default Super Admin account (change password immediately in production)
-  const adminEmail = "admin@vietnamholiday.vn";
+  // 6. First Super Admin account. The password only comes from the environment.
+  const adminEmail = (process.env.SEED_ADMIN_EMAIL || "admin@vietnamholiday.vn").trim().toLowerCase();
   const adminRoleId = roleMap.get(RoleCode.SUPER_ADMIN)!;
   const adminDeptId = deptMap.get("ADMIN")!;
-  const passwordHash = await bcrypt.hash("Admin@2026!", 12);
-
-  const adminUser = await prisma.user.upsert({
-    where: { email: adminEmail },
-    update: {},
-    create: {
-      email: adminEmail,
-      passwordHash,
-      roleId: adminRoleId,
-      isActive: true,
-    },
-  });
+  let adminUser = await prisma.user.findUnique({ where: { email: adminEmail } });
+  if (!adminUser) {
+    const passwordHash = await hashPassword(readSeedPassword("SEED_ADMIN_PASSWORD"));
+    adminUser = await prisma.user.create({
+      data: { email: adminEmail, passwordHash, roleId: adminRoleId, isActive: true },
+    });
+  }
 
   await prisma.employee.upsert({
     where: { userId: adminUser.id },

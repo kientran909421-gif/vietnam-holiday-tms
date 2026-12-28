@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { sanitizeCsvCell } from "@/lib/csv";
 import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
-import { buildRateLimitWhere } from "@/lib/auth/rate-limit";
+import { buildRateLimitRules } from "@/lib/auth/rate-limit";
+import { assertCurrencyRate, isExpired } from "@/lib/validation";
 import { signSessionToken, verifySessionToken } from "@/lib/auth/jwt";
 import { calculateQuotationPricing } from "@/lib/pricing/calculator";
 import { computePaymentPayloadHash } from "@/lib/finance/idempotency";
@@ -61,18 +62,37 @@ describe("BUG-12: Code Generator & Bounded P2002 Retry", () => {
   });
 });
 
-describe("BUG-11: Rate Limit Unknown IP Guard", () => {
-  it("omits ipAddress filter when IP is unknown (prevents global DoS)", () => {
-    const where = buildRateLimitWhere("user@vietnamholiday.vn", "unknown", new Date());
-    expect(where.OR).toEqual([{ entityId: "user@vietnamholiday.vn" }]);
+describe("BUG-11: Login rate limit rules", () => {
+  const email = "user@vietnamholiday.vn";
+
+  it("never groups requests with an unknown address together", () => {
+    const rules = buildRateLimitRules(email, "unknown", new Date());
+    expect(rules).toHaveLength(1);
+    expect(rules[0].where.entityId).toBe(email);
+    expect(rules[0].where.ipAddress).toBeUndefined();
   });
 
-  it("includes ipAddress filter when a real IP is present", () => {
-    const where = buildRateLimitWhere("user@vietnamholiday.vn", "203.113.152.1", new Date());
-    expect(where.OR).toEqual([
-      { entityId: "user@vietnamholiday.vn" },
-      { ipAddress: "203.113.152.1" },
-    ]);
+  it("locks the pair of account and address long before the whole account", () => {
+    const [pair, address, account] = buildRateLimitRules(email, "203.113.152.1", new Date());
+    expect(pair.where).toMatchObject({ entityId: email, ipAddress: "203.113.152.1" });
+    expect(address.where.entityId).toBeUndefined();
+    expect(account.where.ipAddress).toBeUndefined();
+    expect(pair.max).toBeLessThan(account.max);
+  });
+});
+
+describe("Dates and currency rules", () => {
+  it("keeps a quotation valid for its whole last day in Vietnam", () => {
+    const until = new Date("2026-12-28T00:00:00Z");
+    expect(isExpired(until, new Date("2026-12-28T16:59:00Z"))).toBe(false);
+    expect(isExpired(until, new Date("2026-12-28T17:01:00Z"))).toBe(true);
+    expect(isExpired(null)).toBe(false);
+  });
+
+  it("requires rate 1 for VND and a real rate for other currencies", () => {
+    expect(() => assertCurrencyRate("VND", 25000)).toThrow();
+    expect(() => assertCurrencyRate("USD", 1)).toThrow();
+    expect(() => assertCurrencyRate("USD", 25450)).not.toThrow();
   });
 });
 

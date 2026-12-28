@@ -4,18 +4,28 @@ import { ExpenseCategory, ExpenseStage } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { lockDeparture } from "@/lib/operations/budget";
 import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
+import {
+  assertCurrencyRate,
+  currencyCodeSchema,
+  dateOnlySchema,
+  parseBody,
+  round2,
+  toDate,
+} from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
 const createExpenseSchema = z.object({
-  departureId: z.string().uuid(),
+  departureId: z.string().uuid("Vui lòng chọn chuyến khởi hành"),
   supplierId: z.string().uuid().optional().nullable(),
   category: z.nativeEnum(ExpenseCategory),
   expenseStage: z.nativeEnum(ExpenseStage).default("ACTUAL"),
-  currencyCode: z.string().length(3).default("VND"),
-  originalAmount: z.coerce.number().positive(),
+  currencyCode: currencyCodeSchema.default("VND"),
+  originalAmount: z.coerce.number().positive("Số tiền phải lớn hơn 0"),
   exchangeRate: z.coerce.number().positive().default(1),
-  incurredDate: z.string().min(8),
+  incurredDate: dateOnlySchema,
   notes: z.string().optional().nullable(),
 });
 
@@ -24,39 +34,24 @@ export async function POST(request: Request) {
   if (auth.error) return auth.error;
 
   try {
-    const body = await request.json();
-    const parsed = createExpenseSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || "Dữ liệu chi phí không hợp lệ" },
-        { status: 400 }
-      );
-    }
+    const d = parseBody(createExpenseSchema, await request.json(), "Dữ liệu chi phí không hợp lệ");
+    assertCurrencyRate(d.currencyCode, d.exchangeRate);
+    const vndAmount = round2(d.originalAmount * d.exchangeRate);
 
-    const d = parsed.data;
-    const departure = await prisma.departure.findUnique({ where: { id: d.departureId } });
-    if (!departure || departure.deletedAt) {
-      return NextResponse.json({ error: "Không tìm thấy chuyến khởi hành." }, { status: 404 });
-    }
-
-    if (auth.scope !== "ALL") {
-      const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
-      if (scopeError) return scopeError;
-    }
-
-    if (departure.isLocked) {
-      return NextResponse.json(
-        { error: "Chuyến tour đã khóa sổ quyết toán. Không thể nhập thêm chi phí." },
-        { status: 409 }
-      );
-    }
-
-    const vndAmount = Number((d.originalAmount * d.exchangeRate).toFixed(2));
-
-    const expense = await withUniqueCodeRetry(
+    const result = await withUniqueCodeRetry(
       () =>
         prisma.$transaction(async (tx) => {
-          const created = await tx.expense.create({
+          const departure = await lockDeparture(tx, d.departureId);
+          if (!departure || departure.deletedAt) {
+            throw new ApiError(404, "Không tìm thấy chuyến khởi hành.");
+          }
+          const scopeError = assertDepartureOpsScope(auth, departure.opsStaffId);
+          if (scopeError) return { response: scopeError };
+          if (departure.isLocked) {
+            throw new ApiError(409, "Chuyến tour đã khóa sổ quyết toán. Không thể nhập thêm chi phí.");
+          }
+
+          const expense = await tx.expense.create({
             data: {
               voucherNo: generateCode("PC"),
               departureId: d.departureId,
@@ -67,7 +62,7 @@ export async function POST(request: Request) {
               originalAmount: d.originalAmount,
               exchangeRate: d.exchangeRate,
               vndAmount,
-              incurredDate: new Date(d.incurredDate),
+              incurredDate: toDate(d.incurredDate),
               notes: d.notes || null,
             },
           });
@@ -75,7 +70,7 @@ export async function POST(request: Request) {
           if (d.expenseStage === "ACTUAL" && d.supplierId) {
             await tx.supplierPayable.create({
               data: {
-                expenseId: created.id,
+                expenseId: expense.id,
                 supplierId: d.supplierId,
                 departureId: d.departureId,
                 currencyCode: d.currencyCode,
@@ -88,11 +83,12 @@ export async function POST(request: Request) {
               },
             });
           }
-
-          return created;
+          return { expense };
         }),
       { targetField: "voucher_no" }
     );
+    if (result.response) return result.response;
+    const { expense } = result;
 
     await recordAuditLog({
       actorUserId: auth.session.userId,
@@ -101,10 +97,8 @@ export async function POST(request: Request) {
       action: "CREATE",
       newValues: { voucherNo: expense.voucherNo, stage: d.expenseStage, vndAmount },
     });
-
     return NextResponse.json({ expense }, { status: 201 });
   } catch (error) {
-    console.error("[POST /api/finance/expenses]", error);
-    return NextResponse.json({ error: "Không thể ghi nhận chi phí." }, { status: 500 });
+    return toErrorResponse("[POST /api/finance/expenses]", error, "Không thể ghi nhận chi phí.");
   }
 }

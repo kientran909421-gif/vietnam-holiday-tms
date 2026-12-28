@@ -1,28 +1,10 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { GuideType, LanguageProficiency } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { canSeeSupplierCosts, guideScope, withoutCosts } from "@/lib/auth/scope-where";
 import { generateCode } from "@/lib/code-generator";
+import { createGuideSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const createGuideSchema = z.object({
-  fullName: z.string().min(2),
-  phone: z.string().min(8),
-  email: z.string().email().optional().or(z.literal("")),
-  guideType: z.nativeEnum(GuideType).default("BOTH"),
-  licenseNumber: z.string().optional().nullable(),
-  operatingRegions: z.array(z.string()).default(["Miền Bắc"]),
-  defaultDailyRateVnd: z.coerce.number().min(0).default(1000000),
-  languages: z
-    .array(
-      z.object({
-        languageCode: z.string().min(2).max(10),
-        proficiency: z.nativeEnum(LanguageProficiency).default("FLUENT"),
-      })
-    )
-    .default([{ languageCode: "VI", proficiency: "NATIVE" }]),
-});
 
 export async function GET() {
   const auth = await requireApiPermission("guides", "view");
@@ -30,14 +12,18 @@ export async function GET() {
 
   try {
     const guides = await prisma.guide.findMany({
-      where: { deletedAt: null },
+      where: { AND: [{ deletedAt: null }, guideScope(auth)] },
       include: {
         languages: true,
         _count: { select: { assignments: true } },
       },
       orderBy: { createdAt: "desc" },
     });
-    return NextResponse.json({ guides });
+    const seesRates = canSeeSupplierCosts(auth) || auth.session.role === "GUIDE";
+    return NextResponse.json({
+      guides: seesRates ? guides : withoutCosts(guides),
+      permissions: auth.permissionMap,
+    });
   } catch (error) {
     console.error("[GET /api/guides]", error);
     return NextResponse.json({ error: "Không thể tải danh sách HDV." }, { status: 500 });

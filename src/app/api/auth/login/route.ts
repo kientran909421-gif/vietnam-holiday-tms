@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
 import { prisma, isDatabaseConfigured } from "@/lib/prisma";
 import { setSessionCookie } from "@/lib/auth/session";
 import { recordAuditLog } from "@/lib/audit";
 import { checkLoginRateLimit } from "@/lib/auth/rate-limit";
+import { getClientIp } from "@/lib/auth/client-ip";
+import { verifyPassword } from "@/lib/auth/password";
 
 const loginSchema = z.object({
   email: z.string().email("Email không hợp lệ"),
-  password: z.string().min(6, "Mật khẩu tối thiểu 6 ký tự"),
+  password: z.string().min(1, "Vui lòng nhập mật khẩu").max(200),
 });
 
 export async function POST(request: Request) {
@@ -23,8 +24,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const ip =
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    const ip = getClientIp(request.headers);
     const body = await request.json();
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
@@ -60,6 +60,9 @@ export async function POST(request: Request) {
       },
     });
 
+    // Always compare, so response time does not reveal which emails exist.
+    const valid = await verifyPassword(parsed.data.password, user?.passwordHash ?? null);
+
     if (!user || !user.isActive) {
       await recordAuditLog({
         actorUserId: user?.id,
@@ -75,7 +78,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
     if (!valid) {
       await recordAuditLog({
         actorUserId: user.id,
@@ -104,6 +106,7 @@ export async function POST(request: Request) {
       employeeId: user.employee?.id,
       departmentId: user.employee?.departmentId,
       guideId: user.guide?.id,
+      sessionVersion: user.sessionVersion,
     };
 
     await setSessionCookie(sessionUser);

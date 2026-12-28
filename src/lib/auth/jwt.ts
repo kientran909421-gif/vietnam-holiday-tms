@@ -11,6 +11,8 @@ export interface SessionUser {
   employeeId?: string;
   departmentId?: string;
   guideId?: string;
+  /** Must equal users.session_version, otherwise the token has been revoked. */
+  sessionVersion?: number;
 }
 
 /**
@@ -52,6 +54,7 @@ export async function verifySessionToken(token: string): Promise<SessionUser | n
       employeeId: payload.employeeId ? String(payload.employeeId) : undefined,
       departmentId: payload.departmentId ? String(payload.departmentId) : undefined,
       guideId: payload.guideId ? String(payload.guideId) : undefined,
+      sessionVersion: typeof payload.sessionVersion === "number" ? payload.sessionVersion : 0,
     };
   } catch {
     return null;

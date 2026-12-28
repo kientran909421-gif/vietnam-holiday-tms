@@ -4,6 +4,8 @@ import { PassengerType, RoomType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { lockBooking } from "@/lib/booking/service";
 import { recordAuditLog } from "@/lib/audit";
 
 const addPassengerSchema = z.object({
@@ -55,6 +57,14 @@ export async function POST(
 
     const d = parsed.data;
     const created = await prisma.$transaction(async (tx) => {
+      await lockBooking(tx, bookingId);
+      const listed = await tx.bookingPassenger.count({ where: { bookingId } });
+      if (listed >= booking.totalPax) {
+        throw new ApiError(
+          409,
+          `Booking đã đủ ${booking.totalPax} hành khách. Hãy tăng số khách của Booking trước khi thêm.`
+        );
+      }
       const passenger = await tx.passenger.create({
         data: {
           customerId: booking.customerId,
@@ -106,7 +116,10 @@ export async function POST(
 
     return NextResponse.json({ bookingPassenger: created }, { status: 201 });
   } catch (error) {
-    console.error("[POST /api/bookings/:id/passengers]", error);
-    return NextResponse.json({ error: "Không thể thêm hành khách." }, { status: 500 });
+    return toErrorResponse(
+      "[POST /api/bookings/:id/passengers]",
+      error,
+      "Không thể thêm hành khách."
+    );
   }
 }

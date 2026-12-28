@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { canViewCostAndProfit } from "@/lib/auth/rbac";
+import { bookingScope, departureScope, quotationScope } from "@/lib/auth/scope-where";
 import { sanitizeCsvCell } from "@/lib/csv";
 
 /**
@@ -22,47 +24,17 @@ export async function GET(request: Request) {
     const blFilter =
       bl === "DOMESTIC" || bl === "INBOUND" ? (bl as BusinessLine) : undefined;
 
-    const safeEmpId = auth.session.employeeId ?? "00000000-0000-0000-0000-000000000000";
-    const safeDeptIds =
-      auth.departmentEmployeeIds.length > 0
-        ? auth.departmentEmployeeIds
-        : ["00000000-0000-0000-0000-000000000000"];
-
+    const line = blFilter ? { businessLine: blFilter } : {};
     const bookingScopeWhere: Prisma.BookingWhereInput = {
-      deletedAt: null,
-      ...(blFilter ? { businessLine: blFilter } : {}),
-      ...(auth.scope === "OWN"
-        ? { salesStaffId: safeEmpId }
-        : auth.scope === "DEPARTMENT"
-        ? { salesStaffId: { in: safeDeptIds } }
-        : auth.scope === "ASSIGNED"
-        ? { departure: { opsStaffId: safeEmpId } }
-        : {}),
+      AND: [{ deletedAt: null, ...line }, bookingScope(auth)],
     };
-
     const departureScopeWhere: Prisma.DepartureWhereInput = {
-      deletedAt: null,
-      ...(blFilter ? { businessLine: blFilter } : {}),
-      ...(auth.scope === "OWN"
-        ? { bookings: { some: { salesStaffId: safeEmpId } } }
-        : auth.scope === "DEPARTMENT"
-        ? { bookings: { some: { salesStaffId: { in: safeDeptIds } } } }
-        : auth.scope === "ASSIGNED"
-        ? { opsStaffId: safeEmpId }
-        : {}),
+      AND: [{ deletedAt: null, ...line }, departureScope(auth)],
     };
-
     const quotationScopeWhere: Prisma.QuotationWhereInput = {
-      deletedAt: null,
-      ...(blFilter ? { businessLine: blFilter } : {}),
-      ...(auth.scope === "OWN"
-        ? { salesStaffId: safeEmpId }
-        : auth.scope === "DEPARTMENT"
-        ? { salesStaffId: { in: safeDeptIds } }
-        : auth.scope === "ASSIGNED"
-        ? { salesStaffId: safeEmpId }
-        : {}),
+      AND: [{ deletedAt: null, ...line }, quotationScope(auth)],
     };
+    const showCosts = canViewCostAndProfit(auth.session.role);
 
     const [bookings, expenses, quotations] = await Promise.all([
       prisma.booking.findMany({
@@ -74,12 +46,12 @@ export async function GET(request: Request) {
         },
         orderBy: { departureDate: "asc" },
       }),
-      prisma.expense.findMany({
-        where: {
-          expenseStage: "ACTUAL",
-          departure: departureScopeWhere,
-        },
-      }),
+      showCosts
+        ? prisma.expense.findMany({
+            where: { expenseStage: "ACTUAL", departure: departureScopeWhere },
+            select: { category: true, vndAmount: true },
+          })
+        : [],
       prisma.quotation.findMany({
         where: quotationScopeWhere,
         select: { status: true },

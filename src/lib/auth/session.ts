@@ -12,6 +12,7 @@ import {
   checkLivePermission,
   getDepartmentEmployeeIds,
   getLiveUserAuth,
+  type LiveUserAuthContext,
 } from "./permissions-db";
 import { recordAuditLog } from "@/lib/audit";
 
@@ -29,6 +30,28 @@ export async function getSession(): Promise<SessionUser | null> {
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!token) return null;
   return verifySessionToken(token);
+}
+
+/** The signed-in user, or null when the account is disabled or the token was revoked. */
+export async function getLiveSession(): Promise<LiveUserAuthContext | null> {
+  const token = await getSession();
+  if (!token) return null;
+  const live = await getLiveUserAuth(token.userId);
+  if (!live || !live.isActive || live.sessionVersion !== (token.sessionVersion ?? 0)) return null;
+  return live;
+}
+
+export function toSessionUser(live: LiveUserAuthContext): SessionUser {
+  return {
+    userId: live.userId,
+    email: live.email,
+    fullName: live.fullName,
+    role: live.role,
+    employeeId: live.employeeId,
+    departmentId: live.departmentId,
+    guideId: live.guideId,
+    sessionVersion: live.sessionVersion,
+  };
 }
 
 export async function setSessionCookie(user: SessionUser): Promise<void> {
@@ -67,12 +90,12 @@ export async function requireApiPermission(
     };
   }
 
-  const live = await getLiveUserAuth(tokenSession.userId);
-  if (!live || !live.isActive) {
+  const live = await getLiveSession();
+  if (!live) {
     await clearSessionCookie();
     return {
       error: NextResponse.json(
-        { error: "Tài khoản đã bị vô hiệu hóa hoặc không tồn tại." },
+        { error: "Phiên đăng nhập đã hết hiệu lực hoặc tài khoản đã bị khóa. Vui lòng đăng nhập lại." },
         { status: 401 }
       ),
     };
@@ -102,15 +125,7 @@ export async function requireApiPermission(
     scope === "DEPARTMENT" ? await getDepartmentEmployeeIds(live.departmentId) : [];
 
   return {
-    session: {
-      userId: live.userId,
-      email: live.email,
-      fullName: live.fullName,
-      role: live.role,
-      employeeId: live.employeeId,
-      departmentId: live.departmentId,
-      guideId: live.guideId,
-    },
+    session: toSessionUser(live),
     scope,
     departmentEmployeeIds,
     permissionMap: live.permissionMap,

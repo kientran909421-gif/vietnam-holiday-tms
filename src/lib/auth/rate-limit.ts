@@ -1,51 +1,51 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
-const WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const MAX_ATTEMPTS = 8;
+const WINDOW_MS = 15 * 60 * 1000;
+/** One address guessing one account. */
+const MAX_PER_ACCOUNT_AND_IP = 8;
+/** One address guessing many accounts. */
+const MAX_PER_IP = 40;
+/** Many addresses guessing one account. High, so a stranger cannot easily lock someone out. */
+const MAX_PER_ACCOUNT = 60;
 
-export function buildRateLimitWhere(
+export interface RateLimitRule {
+  where: Prisma.AuditLogWhereInput;
+  max: number;
+}
+
+export function buildRateLimitRules(
   email: string,
   ipAddress: string,
   windowStart: Date
-): Prisma.AuditLogWhereInput {
-  const normalizedIp = ipAddress?.trim().toLowerCase();
-  const hasRealIp =
-    Boolean(normalizedIp) &&
-    normalizedIp !== "unknown" &&
-    normalizedIp !== "undefined";
-
-  const conditions: Prisma.AuditLogWhereInput[] = [{ entityId: email }];
-  if (hasRealIp) {
-    conditions.push({ ipAddress: ipAddress.trim() });
+): RateLimitRule[] {
+  const ip = ipAddress.trim();
+  const base = { action: "LOGIN_FAILED", createdAt: { gte: windowStart } };
+  // Requests without a known address are never grouped together by address.
+  if (!ip || ["unknown", "undefined"].includes(ip.toLowerCase())) {
+    return [{ where: { ...base, entityId: email }, max: MAX_PER_ACCOUNT_AND_IP }];
   }
-
-  return {
-    action: "LOGIN_FAILED",
-    createdAt: { gte: windowStart },
-    OR: conditions,
-  };
+  return [
+    { where: { ...base, entityId: email, ipAddress: ip }, max: MAX_PER_ACCOUNT_AND_IP },
+    { where: { ...base, ipAddress: ip }, max: MAX_PER_IP },
+    { where: { ...base, entityId: email }, max: MAX_PER_ACCOUNT },
+  ];
 }
 
-/**
- * Serverless-safe login rate limiter backed by PostgreSQL audit_logs.
- * Resolves BUG-11 (never groups "unknown" IP) & BUG-18 (structured error logging + fail-closed).
- */
+/** Login rate limiter backed by audit_logs. Refuses logins when the database is down. */
 export async function checkLoginRateLimit(
   email: string,
   ipAddress: string
 ): Promise<{ allowed: boolean; retryAfterSeconds: number; dbUnavailable?: boolean }> {
   try {
-    const windowStart = new Date(Date.now() - WINDOW_MS);
-    const where = buildRateLimitWhere(email, ipAddress, windowStart);
-    const failedCount = await prisma.auditLog.count({ where });
-
-    if (failedCount >= MAX_ATTEMPTS) {
-      return { allowed: false, retryAfterSeconds: Math.ceil(WINDOW_MS / 1000) };
-    }
-    return { allowed: true, retryAfterSeconds: 0 };
+    const rules = buildRateLimitRules(email, ipAddress, new Date(Date.now() - WINDOW_MS));
+    const counts = await Promise.all(
+      rules.map((rule) => prisma.auditLog.count({ where: rule.where }))
+    );
+    return counts.some((count, i) => count >= rules[i].max)
+      ? { allowed: false, retryAfterSeconds: WINDOW_MS / 1000 }
+      : { allowed: true, retryAfterSeconds: 0 };
   } catch (err) {
-    // BUG-18: Structured log (no secrets/passwords) and fail-closed on security endpoint
     console.error(
       JSON.stringify({
         level: "error",

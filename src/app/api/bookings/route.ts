@@ -1,25 +1,37 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { BusinessLine, CustomerSource, Prisma } from "@prisma/client";
+import { CustomerSource, Prisma, type BusinessLine } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { bookingScope, customerScope, scopeFor } from "@/lib/auth/scope-where";
+import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { assertAgentCredit } from "@/lib/booking/service";
+import { lockDeparture } from "@/lib/operations/budget";
 import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
+import {
+  assertCurrencyRate,
+  currencyCodeSchema,
+  dateOnlySchema,
+  parseBody,
+  round2,
+  toDate,
+} from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
 const createBookingSchema = z.object({
-  businessLine: z.nativeEnum(BusinessLine),
+  businessLine: z.enum(["DOMESTIC", "INBOUND"]),
   tourId: z.string().uuid("Vui lòng chọn tour"),
   departureId: z.string().uuid().optional().nullable(),
   customerId: z.string().uuid().optional().nullable(),
   travelAgentId: z.string().uuid().optional().nullable(),
   bookingSource: z.nativeEnum(CustomerSource).default("OTHER"),
-  departureDate: z.string().min(8),
-  returnDate: z.string().min(8),
+  departureDate: dateOnlySchema,
+  returnDate: dateOnlySchema,
   adultCount: z.coerce.number().int().min(1),
   childCount: z.coerce.number().int().min(0).default(0),
   infantCount: z.coerce.number().int().min(0).default(0),
   focCount: z.coerce.number().int().min(0).default(0),
-  currencyCode: z.string().length(3).default("VND"),
+  currencyCode: currencyCodeSchema.default("VND"),
   exchangeRate: z.coerce.number().positive().default(1),
   totalAmountOriginal: z.coerce.number().min(0),
   depositRequiredOriginal: z.coerce.number().min(0).default(0),
@@ -31,31 +43,14 @@ export async function GET(request: Request) {
   if (auth.error) return auth.error;
 
   try {
-    const { searchParams } = new URL(request.url);
-    const bl = searchParams.get("businessLine");
-    const scopeFilter: Prisma.BookingWhereInput =
-      auth.scope === "ALL"
-        ? {}
-        : auth.scope === "OWN"
-        ? auth.session.employeeId
-          ? { salesStaffId: auth.session.employeeId }
-          : { id: "00000000-0000-0000-0000-000000000000" }
-        : auth.scope === "DEPARTMENT"
-        ? auth.departmentEmployeeIds.length > 0
-          ? { salesStaffId: { in: auth.departmentEmployeeIds } }
-          : { id: "00000000-0000-0000-0000-000000000000" }
-        : auth.scope === "ASSIGNED"
-        ? auth.session.employeeId
-          ? { departure: { opsStaffId: auth.session.employeeId } }
-          : { id: "00000000-0000-0000-0000-000000000000" }
-        : { id: "00000000-0000-0000-0000-000000000000" };
-
+    const bl = new URL(request.url).searchParams.get("businessLine");
+    const crm = await scopeFor(auth, "crm");
     const where: Prisma.BookingWhereInput = {
-      deletedAt: null,
-      ...(bl === "DOMESTIC" || bl === "INBOUND"
-        ? { businessLine: bl as BusinessLine }
-        : {}),
-      ...scopeFilter,
+      AND: [
+        { deletedAt: null },
+        bl === "DOMESTIC" || bl === "INBOUND" ? { businessLine: bl as BusinessLine } : {},
+        bookingScope(auth),
+      ],
     };
 
     const [bookings, tours, customers, agents, departures] = await Promise.all([
@@ -76,24 +71,38 @@ export async function GET(request: Request) {
         where: { deletedAt: null },
         select: { id: true, code: true, name: true, businessLine: true },
       }),
-      prisma.customer.findMany({
-        where: { deletedAt: null },
-        select: { id: true, code: true, fullName: true },
-      }),
-      prisma.travelAgent.findMany({
-        where: { deletedAt: null },
-        select: { id: true, code: true, companyName: true },
-      }),
+      crm
+        ? prisma.customer.findMany({
+            where: { AND: [{ deletedAt: null }, customerScope(crm)] },
+            select: { id: true, code: true, fullName: true },
+          })
+        : [],
+      auth.permissionMap["agents:view"]
+        ? prisma.travelAgent.findMany({
+            where: { deletedAt: null },
+            select: { id: true, code: true, companyName: true },
+          })
+        : [],
       prisma.departure.findMany({
-        where: { deletedAt: null, status: { in: ["PLANNED", "CONFIRMED"] } },
-        select: { id: true, code: true, tourId: true, departureDate: true, maxCapacity: true, bookedPax: true },
+        where: { deletedAt: null, isLocked: false, status: { in: ["PLANNED", "CONFIRMED"] } },
+        select: {
+          id: true,
+          code: true,
+          tourId: true,
+          businessLine: true,
+          departureDate: true,
+          returnDate: true,
+          maxCapacity: true,
+          bookedPax: true,
+          heldPax: true,
+        },
+        orderBy: { departureDate: "asc" },
       }),
     ]);
 
     return NextResponse.json({ bookings, tours, customers, agents, departures });
   } catch (error) {
-    console.error("[GET /api/bookings]", error);
-    return NextResponse.json({ error: "Không thể tải danh sách Booking." }, { status: 500 });
+    return toErrorResponse("[GET /api/bookings]", error, "Không thể tải danh sách Booking.");
   }
 }
 
@@ -102,40 +111,41 @@ export async function POST(request: Request) {
   if (auth.error) return auth.error;
 
   try {
-    const body = await request.json();
-    const parsed = createBookingSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || "Dữ liệu booking không hợp lệ" },
-        { status: 400 }
-      );
+    const d = parseBody(createBookingSchema, await request.json(), "Dữ liệu booking không hợp lệ");
+    const employeeId = auth.session.employeeId;
+    if (!employeeId) throw new ApiError(400, "Tài khoản chưa liên kết nhân viên Sales.");
+    assertCurrencyRate(d.currencyCode, d.exchangeRate);
+    if (!d.customerId && !d.travelAgentId) {
+      throw new ApiError(400, "Vui lòng chọn khách hàng hoặc đại lý cho Booking.");
     }
-
-    if (!auth.session.employeeId) {
-      return NextResponse.json(
-        { error: "Tài khoản chưa liên kết nhân viên Sales." },
-        { status: 400 }
-      );
+    if (d.depositRequiredOriginal > d.totalAmountOriginal) {
+      throw new ApiError(400, "Tiền cọc không được lớn hơn tổng giá trị Booking.");
     }
-
-    const d = parsed.data;
-    const currencyCode = d.currencyCode.toUpperCase();
-    if (currencyCode === "VND" && d.exchangeRate !== 1) {
-      return NextResponse.json(
-        { error: "Tỷ giá của đồng VND bắt buộc phải bằng 1." },
-        { status: 400 }
-      );
+    const depDate = toDate(d.departureDate);
+    const retDate = toDate(d.returnDate);
+    if (retDate < depDate) {
+      throw new ApiError(400, "Ngày kết thúc không được nhỏ hơn ngày khởi hành.");
     }
 
     const totalPax = d.adultCount + d.childCount + d.infantCount + d.focCount;
-    const totalVnd = Number((d.totalAmountOriginal * d.exchangeRate).toFixed(2));
-    const depDate = new Date(d.departureDate);
-    const retDate = new Date(d.returnDate);
-    if (retDate < depDate) {
-      return NextResponse.json(
-        { error: "Ngày kết thúc không được nhỏ hơn ngày khởi hành." },
-        { status: 400 }
-      );
+    const totalVnd = round2(d.totalAmountOriginal * d.exchangeRate);
+
+    const tour = await prisma.tour.findUnique({ where: { id: d.tourId } });
+    if (!tour || tour.deletedAt) throw new ApiError(400, "Không tìm thấy tour đã chọn.");
+    if (tour.businessLine !== d.businessLine) {
+      throw new ApiError(400, "Tour đã chọn không thuộc mảng kinh doanh của Booking.");
+    }
+    if (d.customerId) {
+      const crm = await scopeFor(auth, "crm");
+      const customer =
+        crm &&
+        (await prisma.customer.findFirst({
+          where: { AND: [{ id: d.customerId, deletedAt: null }, customerScope(crm)] },
+          select: { id: true },
+        }));
+      if (!customer) {
+        throw new ApiError(400, "Không tìm thấy khách hàng, hoặc khách do nhân viên khác phụ trách.");
+      }
     }
 
     const booking = await withUniqueCodeRetry(
@@ -144,21 +154,27 @@ export async function POST(request: Request) {
           let depId = d.departureId || null;
 
           if (depId) {
-            // Row-level pessimistic lock prevents concurrent overbooking race condition
-            await tx.$executeRaw`SELECT id FROM departures WHERE id = ${depId}::uuid FOR UPDATE`;
-            const dep = await tx.departure.findUnique({ where: { id: depId } });
+            const dep = await lockDeparture(tx, depId);
             if (!dep || dep.deletedAt) {
-              throw new Error("Không tìm thấy chuyến khởi hành đã chọn.");
+              throw new ApiError(404, "Không tìm thấy chuyến khởi hành đã chọn.");
             }
-            if (dep.isLocked || dep.status === "CANCELLED" || dep.status === "SETTLED") {
-              throw new Error(
-                `Chuyến ${dep.code} đã khóa sổ hoặc đã hủy, không thể nhận thêm Booking.`
+            if (dep.isLocked || !["PLANNED", "CONFIRMED"].includes(dep.status)) {
+              throw new ApiError(
+                409,
+                `Chuyến ${dep.code} đang ở trạng thái ${dep.status}, không thể nhận thêm Booking.`
               );
             }
-            if (dep.bookedPax + totalPax > dep.maxCapacity) {
-              throw new Error(
-                `Vượt quá sức chứa chuyến ${dep.code} (còn ${dep.maxCapacity - dep.bookedPax} chỗ).`
-              );
+            if (
+              dep.tourId !== d.tourId ||
+              dep.businessLine !== d.businessLine ||
+              dep.departureDate.getTime() !== depDate.getTime() ||
+              dep.returnDate.getTime() !== retDate.getTime()
+            ) {
+              throw new ApiError(400, `Tour, mảng kinh doanh hoặc ngày đi không khớp với chuyến ${dep.code}.`);
+            }
+            const free = dep.maxCapacity - dep.bookedPax - dep.heldPax;
+            if (totalPax > free) {
+              throw new ApiError(409, `Vượt quá sức chứa chuyến ${dep.code} (còn ${free} chỗ).`);
             }
             await tx.departure.update({
               where: { id: depId },
@@ -172,7 +188,7 @@ export async function POST(request: Request) {
                 businessLine: d.businessLine,
                 departureDate: depDate,
                 returnDate: retDate,
-                maxCapacity: Math.max(totalPax, 40),
+                maxCapacity: Math.max(totalPax, tour.maxPax),
                 bookedPax: totalPax,
                 status: "PLANNED",
                 operationSheet: { create: {} },
@@ -180,6 +196,13 @@ export async function POST(request: Request) {
             });
             depId = createdDep.id;
           }
+
+          await assertAgentCredit(
+            tx,
+            d.travelAgentId,
+            totalVnd,
+            Boolean(auth.permissionMap["bookings:approve"])
+          );
 
           const created = await tx.booking.create({
             data: {
@@ -197,7 +220,7 @@ export async function POST(request: Request) {
               infantCount: d.infantCount,
               focCount: d.focCount,
               totalPax,
-              currencyCode,
+              currencyCode: d.currencyCode,
               exchangeRate: d.exchangeRate,
               exchangeRateAt: new Date(),
               totalAmountOriginal: d.totalAmountOriginal,
@@ -205,7 +228,7 @@ export async function POST(request: Request) {
               depositRequiredOriginal: d.depositRequiredOriginal,
               paidAmountOriginal: 0,
               balanceDueOriginal: d.totalAmountOriginal,
-              salesStaffId: auth.session.employeeId!,
+              salesStaffId: employeeId,
               status: "CONFIRMED",
               specialRequests: d.specialRequests || null,
               statusHistory: {
@@ -229,7 +252,7 @@ export async function POST(request: Request) {
               outstandingOriginal: created.totalAmountOriginal,
               outstandingVnd: totalVnd,
               dueDate: depDate,
-              status: "OPEN",
+              status: totalVnd > 0 ? "OPEN" : "PAID",
             },
           });
 
@@ -248,10 +271,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ booking }, { status: 201 });
   } catch (error) {
-    console.error("[POST /api/bookings]", error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Không thể tạo Booking." },
-      { status: 400 }
-    );
+    return toErrorResponse("[POST /api/bookings]", error, "Không thể tạo Booking.");
   }
 }

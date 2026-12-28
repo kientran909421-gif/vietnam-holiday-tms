@@ -1,18 +1,11 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
-import { VehicleOwnership, VehicleType } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { canSeeSupplierCosts, withoutCosts } from "@/lib/auth/scope-where";
+import { toErrorResponse } from "@/lib/api-error";
+import { createVehicleSchema } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
-
-const createVehicleSchema = z.object({
-  plateNumber: z.string().min(4, "Vui lòng nhập biển số xe"),
-  vehicleType: z.nativeEnum(VehicleType),
-  seatCapacity: z.coerce.number().int().min(4).max(60),
-  ownership: z.nativeEnum(VehicleOwnership).default("SUPPLIER"),
-  supplierId: z.string().uuid().optional().nullable(),
-  defaultDailyCostVnd: z.coerce.number().min(0).default(2500000),
-});
 
 export async function GET() {
   const auth = await requireApiPermission("vehicles", "view");
@@ -34,7 +27,11 @@ export async function GET() {
       }),
     ]);
 
-    return NextResponse.json({ vehicles, suppliers });
+    return NextResponse.json({
+      vehicles: canSeeSupplierCosts(auth) ? vehicles : withoutCosts(vehicles),
+      suppliers,
+      permissions: auth.permissionMap,
+    });
   } catch (error) {
     console.error("[GET /api/vehicles]", error);
     return NextResponse.json({ error: "Không thể tải danh sách phương tiện." }, { status: 500 });
@@ -77,7 +74,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ vehicle }, { status: 201 });
   } catch (error) {
-    console.error("[POST /api/vehicles]", error);
-    return NextResponse.json({ error: "Không thể thêm phương tiện (có thể trùng biển số)." }, { status: 400 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      return NextResponse.json({ error: "Biển số xe này đã có trong hệ thống." }, { status: 409 });
+    }
+    return toErrorResponse("[POST /api/vehicles]", error, "Không thể thêm phương tiện.");
   }
 }

@@ -1,14 +1,12 @@
 import { redirect } from "next/navigation";
-import { getSession } from "@/lib/auth/session";
-import { checkLivePermission, getLiveUserAuth } from "@/lib/auth/permissions-db";
+import { getLiveSession } from "@/lib/auth/session";
+import { checkLivePermission } from "@/lib/auth/permissions-db";
 import { SecurityControlCenter } from "@/components/settings/security-control-center";
 
 export default async function SettingsPage() {
-  const session = await getSession();
-  if (!session) redirect("/login");
-
-  const live = await getLiveUserAuth(session.userId);
-  if (!live || !live.isActive || !checkLivePermission(live, "settings", "view")) {
+  const live = await getLiveSession();
+  if (!live) redirect("/login");
+  if (!checkLivePermission(live, "settings", "view")) {
     redirect("/");
   }
 

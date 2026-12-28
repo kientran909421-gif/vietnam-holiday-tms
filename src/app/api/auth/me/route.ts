@@ -1,28 +1,10 @@
 import { NextResponse } from "next/server";
-import { getSession } from "@/lib/auth/session";
-import { getLiveUserAuth } from "@/lib/auth/permissions-db";
+import { getLiveSession, toSessionUser } from "@/lib/auth/session";
 
 export async function GET() {
-  const session = await getSession();
-  if (!session) {
+  const live = await getLiveSession();
+  if (!live) {
     return NextResponse.json({ user: null, permissions: {} }, { status: 401 });
   }
-
-  const live = await getLiveUserAuth(session.userId);
-  if (!live || !live.isActive) {
-    return NextResponse.json({ user: null, permissions: {} }, { status: 401 });
-  }
-
-  return NextResponse.json({
-    user: {
-      userId: live.userId,
-      email: live.email,
-      fullName: live.fullName,
-      role: live.role,
-      employeeId: live.employeeId,
-      departmentId: live.departmentId,
-      guideId: live.guideId,
-    },
-    permissions: live.permissionMap,
-  });
+  return NextResponse.json({ user: toSessionUser(live), permissions: live.permissionMap });
 }
