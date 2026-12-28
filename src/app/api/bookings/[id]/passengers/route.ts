@@ -46,6 +46,13 @@ export async function POST(
     const scopeError = assertSalesRecordScope(auth, booking.salesStaffId, "Booking");
     if (scopeError) return scopeError;
 
+    if (["CANCELLED", "REFUNDED", "COMPLETED"].includes(booking.status)) {
+      return NextResponse.json(
+        { error: `Không thể thêm hành khách khi Booking đang ở trạng thái ${booking.status}.` },
+        { status: 409 }
+      );
+    }
+
     const d = parsed.data;
     const created = await prisma.$transaction(async (tx) => {
       const passenger = await tx.passenger.create({

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BusinessLine, CustomerSource, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
-import { generateCode } from "@/lib/code-generator";
+import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
 import { recordAuditLog } from "@/lib/audit";
 
 const createBookingSchema = z.object({
@@ -33,18 +33,29 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const bl = searchParams.get("businessLine");
+    const scopeFilter: Prisma.BookingWhereInput =
+      auth.scope === "ALL"
+        ? {}
+        : auth.scope === "OWN"
+        ? auth.session.employeeId
+          ? { salesStaffId: auth.session.employeeId }
+          : { id: "00000000-0000-0000-0000-000000000000" }
+        : auth.scope === "DEPARTMENT"
+        ? auth.departmentEmployeeIds.length > 0
+          ? { salesStaffId: { in: auth.departmentEmployeeIds } }
+          : { id: "00000000-0000-0000-0000-000000000000" }
+        : auth.scope === "ASSIGNED"
+        ? auth.session.employeeId
+          ? { departure: { opsStaffId: auth.session.employeeId } }
+          : { id: "00000000-0000-0000-0000-000000000000" }
+        : { id: "00000000-0000-0000-0000-000000000000" };
+
     const where: Prisma.BookingWhereInput = {
       deletedAt: null,
       ...(bl === "DOMESTIC" || bl === "INBOUND"
         ? { businessLine: bl as BusinessLine }
         : {}),
-      ...(auth.scope === "OWN" && auth.session.employeeId
-        ? { salesStaffId: auth.session.employeeId }
-        : auth.scope === "DEPARTMENT" && auth.departmentEmployeeIds.length > 0
-        ? { salesStaffId: { in: auth.departmentEmployeeIds } }
-        : auth.scope === "ASSIGNED" && auth.session.employeeId
-        ? { departure: { opsStaffId: auth.session.employeeId } }
-        : {}),
+      ...scopeFilter,
     };
 
     const [bookings, tours, customers, agents, departures] = await Promise.all([
@@ -108,97 +119,124 @@ export async function POST(request: Request) {
     }
 
     const d = parsed.data;
+    const currencyCode = d.currencyCode.toUpperCase();
+    if (currencyCode === "VND" && d.exchangeRate !== 1) {
+      return NextResponse.json(
+        { error: "Tỷ giá của đồng VND bắt buộc phải bằng 1." },
+        { status: 400 }
+      );
+    }
+
     const totalPax = d.adultCount + d.childCount + d.infantCount + d.focCount;
     const totalVnd = Number((d.totalAmountOriginal * d.exchangeRate).toFixed(2));
     const depDate = new Date(d.departureDate);
     const retDate = new Date(d.returnDate);
+    if (retDate < depDate) {
+      return NextResponse.json(
+        { error: "Ngày kết thúc không được nhỏ hơn ngày khởi hành." },
+        { status: 400 }
+      );
+    }
 
-    const booking = await prisma.$transaction(async (tx) => {
-      let depId = d.departureId || null;
+    const booking = await withUniqueCodeRetry(
+      () =>
+        prisma.$transaction(async (tx) => {
+          let depId = d.departureId || null;
 
-      if (depId) {
-        const dep = await tx.departure.findUnique({ where: { id: depId } });
-        if (!dep) throw new Error("Không tìm thấy chuyến khởi hành đã chọn.");
-        if (dep.bookedPax + totalPax > dep.maxCapacity) {
-          throw new Error(
-            `Vượt quá sức chứa chuyến ${dep.code} (còn ${dep.maxCapacity - dep.bookedPax} chỗ).`
-          );
-        }
-        await tx.departure.update({
-          where: { id: depId },
-          data: { bookedPax: { increment: totalPax } },
-        });
-      } else {
-        const createdDep = await tx.departure.create({
-          data: {
-            code: generateCode("DEP"),
-            tourId: d.tourId,
-            businessLine: d.businessLine,
-            departureDate: depDate,
-            returnDate: retDate,
-            maxCapacity: Math.max(totalPax, 40),
-            bookedPax: totalPax,
-            status: "PLANNED",
-            operationSheet: { create: {} },
-          },
-        });
-        depId = createdDep.id;
-      }
+          if (depId) {
+            // Row-level pessimistic lock prevents concurrent overbooking race condition
+            await tx.$executeRaw`SELECT id FROM departures WHERE id = ${depId}::uuid FOR UPDATE`;
+            const dep = await tx.departure.findUnique({ where: { id: depId } });
+            if (!dep || dep.deletedAt) {
+              throw new Error("Không tìm thấy chuyến khởi hành đã chọn.");
+            }
+            if (dep.isLocked || dep.status === "CANCELLED" || dep.status === "SETTLED") {
+              throw new Error(
+                `Chuyến ${dep.code} đã khóa sổ hoặc đã hủy, không thể nhận thêm Booking.`
+              );
+            }
+            if (dep.bookedPax + totalPax > dep.maxCapacity) {
+              throw new Error(
+                `Vượt quá sức chứa chuyến ${dep.code} (còn ${dep.maxCapacity - dep.bookedPax} chỗ).`
+              );
+            }
+            await tx.departure.update({
+              where: { id: depId },
+              data: { bookedPax: { increment: totalPax } },
+            });
+          } else {
+            const createdDep = await tx.departure.create({
+              data: {
+                code: generateCode("DEP"),
+                tourId: d.tourId,
+                businessLine: d.businessLine,
+                departureDate: depDate,
+                returnDate: retDate,
+                maxCapacity: Math.max(totalPax, 40),
+                bookedPax: totalPax,
+                status: "PLANNED",
+                operationSheet: { create: {} },
+              },
+            });
+            depId = createdDep.id;
+          }
 
-      const created = await tx.booking.create({
-        data: {
-          code: generateCode("BK"),
-          businessLine: d.businessLine,
-          tourId: d.tourId,
-          departureId: depId,
-          customerId: d.customerId || null,
-          travelAgentId: d.travelAgentId || null,
-          bookingSource: d.bookingSource,
-          departureDate: depDate,
-          returnDate: retDate,
-          adultCount: d.adultCount,
-          childCount: d.childCount,
-          infantCount: d.infantCount,
-          focCount: d.focCount,
-          totalPax,
-          currencyCode: d.currencyCode,
-          exchangeRate: d.exchangeRate,
-          exchangeRateAt: new Date(),
-          totalAmountOriginal: d.totalAmountOriginal,
-          totalAmountVnd: totalVnd,
-          depositRequiredOriginal: d.depositRequiredOriginal,
-          paidAmountOriginal: 0,
-          balanceDueOriginal: d.totalAmountOriginal,
-          salesStaffId: auth.session.employeeId!,
-          status: "CONFIRMED",
-          specialRequests: d.specialRequests || null,
-          statusHistory: {
-            create: {
-              toStatus: "CONFIRMED",
-              changedById: auth.session.userId,
-              reason: "Khởi tạo Booking mới",
+          const created = await tx.booking.create({
+            data: {
+              code: generateCode("BK"),
+              businessLine: d.businessLine,
+              tourId: d.tourId,
+              departureId: depId,
+              customerId: d.customerId || null,
+              travelAgentId: d.travelAgentId || null,
+              bookingSource: d.bookingSource,
+              departureDate: depDate,
+              returnDate: retDate,
+              adultCount: d.adultCount,
+              childCount: d.childCount,
+              infantCount: d.infantCount,
+              focCount: d.focCount,
+              totalPax,
+              currencyCode,
+              exchangeRate: d.exchangeRate,
+              exchangeRateAt: new Date(),
+              totalAmountOriginal: d.totalAmountOriginal,
+              totalAmountVnd: totalVnd,
+              depositRequiredOriginal: d.depositRequiredOriginal,
+              paidAmountOriginal: 0,
+              balanceDueOriginal: d.totalAmountOriginal,
+              salesStaffId: auth.session.employeeId!,
+              status: "CONFIRMED",
+              specialRequests: d.specialRequests || null,
+              statusHistory: {
+                create: {
+                  toStatus: "CONFIRMED",
+                  changedById: auth.session.userId,
+                  reason: "Khởi tạo Booking mới",
+                },
+              },
             },
-          },
-        },
-      });
+          });
 
-      await tx.customerReceivable.create({
-        data: {
-          bookingId: created.id,
-          customerId: created.customerId,
-          travelAgentId: created.travelAgentId,
-          currencyCode: created.currencyCode,
-          totalDueOriginal: created.totalAmountOriginal,
-          paidOriginal: 0,
-          outstandingOriginal: created.totalAmountOriginal,
-          outstandingVnd: totalVnd,
-          dueDate: depDate,
-          status: "OPEN",
-        },
-      });
+          await tx.customerReceivable.create({
+            data: {
+              bookingId: created.id,
+              customerId: created.customerId,
+              travelAgentId: created.travelAgentId,
+              currencyCode: created.currencyCode,
+              totalDueOriginal: created.totalAmountOriginal,
+              paidOriginal: 0,
+              outstandingOriginal: created.totalAmountOriginal,
+              outstandingVnd: totalVnd,
+              dueDate: depDate,
+              status: "OPEN",
+            },
+          });
 
-      return created;
-    });
+          return created;
+        }),
+      { targetField: "code" }
+    );
 
     await recordAuditLog({
       actorUserId: auth.session.userId,

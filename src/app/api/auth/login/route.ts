@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       await recordAuditLog({
         actorUserId: user?.id,
         entityType: "User",
-        entityId: user?.id ?? email,
+        entityId: email,
         action: "LOGIN_FAILED",
         newValues: { reason: user ? "ACCOUNT_INACTIVE" : "USER_NOT_FOUND", email },
         ipAddress: ip,
@@ -80,13 +80,13 @@ export async function POST(request: Request) {
       await recordAuditLog({
         actorUserId: user.id,
         entityType: "User",
-        entityId: user.id,
+        entityId: email,
         action: "LOGIN_FAILED",
-        newValues: { reason: "INVALID_PASSWORD" },
+        newValues: { reason: "INVALID_PASSWORD", email },
         ipAddress: ip,
       });
       return NextResponse.json(
-        { error: "Email hoặc mật khẩu không chính xác." },
+        { error: "Email, mật khẩu không chính xác hoặc tài khoản đã bị khóa." },
         { status: 401 }
       );
     }
