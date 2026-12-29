@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
 import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { recordActualCost } from "@/lib/departures/costs";
 import { lockDeparture } from "@/lib/operations/budget";
 import { generateCode, withUniqueCodeRetry } from "@/lib/code-generator";
 import {
@@ -26,6 +27,7 @@ const createExpenseSchema = z.object({
   originalAmount: z.coerce.number().positive("Số tiền phải lớn hơn 0"),
   exchangeRate: z.coerce.number().positive().default(1),
   incurredDate: dateOnlySchema,
+  paidByGuide: z.boolean().default(false),
   notes: z.string().optional().nullable(),
 });
 
@@ -51,38 +53,22 @@ export async function POST(request: Request) {
             throw new ApiError(409, "Chuyến tour đã khóa sổ quyết toán. Không thể nhập thêm chi phí.");
           }
 
-          const expense = await tx.expense.create({
-            data: {
-              voucherNo: generateCode("PC"),
-              departureId: d.departureId,
-              supplierId: d.supplierId || null,
-              category: d.category,
-              expenseStage: d.expenseStage,
-              currencyCode: d.currencyCode,
-              originalAmount: d.originalAmount,
-              exchangeRate: d.exchangeRate,
-              vndAmount,
-              incurredDate: toDate(d.incurredDate),
-              notes: d.notes || null,
-            },
-          });
-
-          if (d.expenseStage === "ACTUAL" && d.supplierId) {
-            await tx.supplierPayable.create({
-              data: {
-                expenseId: expense.id,
-                supplierId: d.supplierId,
-                departureId: d.departureId,
-                currencyCode: d.currencyCode,
-                totalPayableOriginal: d.originalAmount,
-                paidOriginal: 0,
-                outstandingOriginal: d.originalAmount,
-                outstandingVnd: vndAmount,
-                dueDate: departure.returnDate,
-                status: "OPEN",
-              },
-            });
-          }
+          const cost = {
+            supplierId: d.supplierId || null,
+            category: d.category,
+            currencyCode: d.currencyCode,
+            originalAmount: d.originalAmount,
+            exchangeRate: d.exchangeRate,
+            incurredDate: toDate(d.incurredDate),
+            paidByGuide: d.paidByGuide,
+            notes: d.notes || null,
+          };
+          const expense =
+            d.expenseStage === "ACTUAL"
+              ? await recordActualCost(tx, departure, cost)
+              : await tx.expense.create({
+                  data: { ...cost, voucherNo: generateCode("PC"), departureId: departure.id, vndAmount },
+                });
           return { expense };
         }),
       { targetField: "voucher_no" }

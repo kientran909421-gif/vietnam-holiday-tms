@@ -7,26 +7,35 @@ import {
   CheckCircle2,
   Compass,
   CreditCard,
+  ClipboardPaste,
   FileSpreadsheet,
   Pencil,
   Plus,
+  Trash2,
   UserPlus,
   Users,
   Wallet,
 } from "lucide-react";
+import {
+  PassengerDialog,
+  PassengerImportDialog,
+  type BookingPassengerRow,
+} from "./passenger-dialogs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { FormDialog } from "@/components/ui/form-dialog";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/states";
-import { sendJson, todayVn } from "@/lib/client-api";
+import { errorText, sendJson, todayVn } from "@/lib/client-api";
 import {
   BOOKING_STATUS_LABELS,
+  PASSENGER_TYPES,
   PAYMENT_METHODS,
   PAYMENT_TYPES,
   REFUND_STATUS_LABELS,
   toOptions,
 } from "@/lib/form-options";
+import { groupRooms, roomSummary } from "@/lib/departures/rooms";
 import { useApiData } from "@/lib/use-api-data";
 import { formatCompactVnd, formatCurrency } from "@/lib/utils";
 
@@ -56,20 +65,7 @@ interface BookingDetailResponse {
     customer?: { code: string; fullName: string; phone: string | null; email: string | null } | null;
     travelAgent?: { code: string; companyName: string; market: string } | null;
     salesStaff: { fullName: string };
-    passengers: Array<{
-      id: string;
-      pickupPoint: string | null;
-      roomPreference: string | null;
-      passenger: {
-        fullName: string;
-        passportName: string | null;
-        passengerType: string;
-        nationality: string | null;
-        idCardOrPassport: string | null;
-        visaStatus: string | null;
-        dietaryNotes: string | null;
-      };
-    }>;
+    passengers: BookingPassengerRow[];
     payments: Array<{
       id: string;
       receiptNo: string;
@@ -128,7 +124,10 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
   const { data, loading, error, reload } = useApiData<BookingDetailResponse>(
     `/api/bookings/${bookingId}`
   );
-  const [dialog, setDialog] = React.useState<"passenger" | "payment" | "edit" | "refund" | null>(null);
+  const [dialog, setDialog] = React.useState<
+    "passenger" | "import" | "payment" | "edit" | "refund" | null
+  >(null);
+  const [editingPassenger, setEditingPassenger] = React.useState<BookingPassengerRow | null>(null);
   const [voiding, setVoiding] = React.useState<{ id: string; receiptNo: string } | null>(null);
 
   if (loading) return <Skeleton className="h-72 w-full" />;
@@ -152,9 +151,24 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
     Boolean(permissions["finance:create"]) &&
     !["CANCELLED", "REFUNDED"].includes(booking.status);
   const canVoidPayment = isCashier && Boolean(permissions["finance:edit"]);
+  const rooms = roomSummary(groupRooms(booking.passengers));
+
+  async function removePassenger(p: BookingPassengerRow) {
+    if (!confirm(`Xóa ${p.passenger.fullName} khỏi danh sách?`)) return;
+    try {
+      await sendJson("DELETE", `/api/bookings/${bookingId}/passengers?passengerId=${p.id}`);
+      reload();
+    } catch (e) {
+      alert(errorText(e));
+    }
+  }
+
+  const transportOrders = (booking.departure?.serviceOrders ?? []).filter(
+    (o) => o.serviceCategory === "TRANSPORT" && o.status !== "CANCELLED"
+  );
   const hasGuideAndVehicle =
     (booking.departure?.guideAssignments.length ?? 0) > 0 &&
-    (booking.departure?.vehicleAssignments.length ?? 0) > 0;
+    ((booking.departure?.vehicleAssignments.length ?? 0) > 0 || transportOrders.length > 0);
 
   const pipelineSteps = [
     {
@@ -244,12 +258,14 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
               Thu tiền nhanh
             </Button>
           )}
-          <Link href="/operations">
-            <Button>
-              <Compass className="h-4 w-4" />
-              Mở Điều hành
-            </Button>
-          </Link>
+          {booking.departure && permissions["operations:view"] && (
+            <Link href={`/operations/${booking.departure.id}`}>
+              <Button>
+                <Compass className="h-4 w-4" />
+                Hồ sơ đoàn
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -289,14 +305,20 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                   Danh sách Hành khách & Rooming ({booking.passengers.length}/{booking.totalPax})
                 </CardTitle>
                 <CardDescription>
-                  Tự động đồng bộ sang Operation Sheet của bộ phận Điều hành (không phải nhập lại)
+                  {rooms ? `Phòng: ${rooms}` : "Dán danh sách từ Excel hoặc thêm từng khách"}
                 </CardDescription>
               </div>
               {canEditBooking && (
-                <Button size="sm" variant="outline" onClick={() => setDialog("passenger")}>
-                  <Plus className="h-3.5 w-3.5" />
-                  Thêm khách
-                </Button>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setDialog("import")}>
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                    Dán từ Excel
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setDialog("passenger")}>
+                    <Plus className="h-3.5 w-3.5" />
+                    Thêm khách
+                  </Button>
+                </div>
               )}
             </CardHeader>
             <CardContent>
@@ -321,8 +343,34 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <Badge variant="secondary">{bp.passenger.passengerType}</Badge>
-                        {bp.roomPreference && <Badge variant="outline">{bp.roomPreference}</Badge>}
+                        <Badge variant="secondary">
+                          {PASSENGER_TYPES[
+                            bp.passenger.passengerType as keyof typeof PASSENGER_TYPES
+                          ] ?? bp.passenger.passengerType}
+                        </Badge>
+                        {(bp.roomLabel || bp.roomPreference) && (
+                          <Badge variant="outline">{bp.roomLabel || bp.roomPreference}</Badge>
+                        )}
+                        {canEditBooking && (
+                          <>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Sửa ${bp.passenger.fullName}`}
+                              onClick={() => setEditingPassenger(bp)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`Xóa ${bp.passenger.fullName}`}
+                              onClick={() => removePassenger(bp)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -348,9 +396,12 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
                 <div className="rounded border p-3">
                   <p className="text-muted-foreground">Phương tiện</p>
                   <p className="mt-1 font-semibold">
-                    {booking.departure?.vehicleAssignments
-                      .map((a) => `${a.vehicle.plateNumber} (${a.vehicle.seatCapacity} chỗ)`)
-                      .join(", ") || "Chưa phân công"}
+                    {[
+                      ...(booking.departure?.vehicleAssignments ?? []).map(
+                        (a) => `${a.vehicle.plateNumber} (${a.vehicle.seatCapacity} chỗ)`
+                      ),
+                      ...transportOrders.map((o) => o.supplier.name),
+                    ].join(", ") || "Chưa phân công"}
                   </p>
                 </div>
               </div>
@@ -502,58 +553,23 @@ export function BookingDetailView({ bookingId }: { bookingId: string }) {
         </div>
       </div>
 
-      {dialog === "passenger" && (
-        <FormDialog
-          title={`Thêm hành khách: ${booking.code}`}
-          description="Thông tin nhập 1 lần sẽ hiển thị trên Operation Sheet và Rooming List."
-          initial={{ passengerType: "ADULT", roomType: "DBL" }}
-          fields={[
-            { name: "fullName", label: "Họ và tên", required: true },
-            {
-              name: "passengerType",
-              label: "Loại khách",
-              type: "select",
-              options: toOptions({
-                ADULT: "Người lớn",
-                CHILD: "Trẻ em",
-                INFANT: "Em bé",
-                FOC: "Miễn phí (FOC)",
-              }),
-            },
-            ...(booking.businessLine === "INBOUND"
-              ? [
-                  {
-                    name: "passportName",
-                    label: "Họ tên trên hộ chiếu",
-                    placeholder: "KIM MIN JUN",
-                  },
-                  { name: "nationality", label: "Quốc tịch" },
-                  { name: "visaStatus", label: "Tình trạng visa" },
-                ]
-              : [{ name: "pickupPoint", label: "Điểm đón khách" }]),
-            {
-              name: "idCardOrPassport",
-              label: booking.businessLine === "INBOUND" ? "Số hộ chiếu" : "Số CCCD",
-            },
-            {
-              name: "roomType",
-              label: "Loại phòng",
-              type: "select",
-              options: toOptions({
-                DBL: "Phòng đôi (DBL)",
-                TWN: "Phòng 2 giường (TWN)",
-                SGL: "Phòng đơn (SGL)",
-                TRP: "Phòng ba (TRP)",
-                FAMILY: "Phòng gia đình",
-              }),
-            },
-            { name: "dietaryNotes", label: "Yêu cầu ăn uống / dị ứng" },
-          ]}
-          submitLabel="Lưu hành khách"
-          onSubmit={async (values) => {
-            await sendJson("POST", `/api/bookings/${bookingId}/passengers`, values);
-            reload();
+      {(dialog === "passenger" || editingPassenger) && (
+        <PassengerDialog
+          booking={booking}
+          row={editingPassenger ?? undefined}
+          onDone={reload}
+          onClose={() => {
+            close();
+            setEditingPassenger(null);
           }}
+        />
+      )}
+
+      {dialog === "import" && (
+        <PassengerImportDialog
+          booking={booking}
+          current={booking.passengers.length}
+          onDone={reload}
           onClose={close}
         />
       )}

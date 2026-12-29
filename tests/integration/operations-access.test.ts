@@ -189,7 +189,10 @@ describe("quotations and service orders", () => {
 
     // Editing after approval must send it back for approval.
     ok(
-      await call(versions.POST, { as: sales, id: q.id, body: quote(tour.id, client.id, { payingPax: 12 }) })
+      await call(versions.POST, { as: sales, id: q.id, body: quote(tour.id, client.id, {
+          payingPax: 12,
+          agentDetails: { singleSupplement: 81, days: [{ title: "河內", program: "接機" }] },
+        }) })
     );
     refused(await call(convert.POST, { as: sales, id: q.id, body: {} }), 400);
     ok(await act(sales, "SUBMIT"));
@@ -200,6 +203,8 @@ describe("quotations and service orders", () => {
     const b = await prisma.booking.findFirstOrThrow({ where: { quotationId: q.id } });
     const dep = b.departureId!;
     expect(b.totalPax).toBe(12);
+    const sheet = await prisma.operationSheet.findUniqueOrThrow({ where: { departureId: dep } });
+    expect(sheet.dailyScheduleSnapshot).toMatchObject([{ titleZh: "河內", programZh: "接機" }]);
     expect(await plannedTotal(dep)).toBe(16_000_000);
 
     const hotel = await makeSupplier();

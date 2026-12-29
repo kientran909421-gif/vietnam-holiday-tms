@@ -187,6 +187,7 @@ export async function GET(request: Request) {
                 select: { totalAmountVnd: true },
               },
               expenses: { select: { expenseStage: true, vndAmount: true } },
+              incomes: { select: { vndAmount: true } },
             },
             orderBy: { departureDate: "desc" },
             take: 100,
@@ -252,7 +253,7 @@ export async function GET(request: Request) {
     ]);
 
     // Accurate SQL aggregates across ALL scoped records
-    const [revAgg, payAgg, refundAgg, plannedAgg, actualAgg, arAgg, apAgg] =
+    const [revAgg, payAgg, refundAgg, plannedAgg, actualAgg, arAgg, apAgg, incomeAgg] =
       await Promise.all([
         isGuide
           ? Promise.resolve({ _sum: { totalAmountVnd: null } })
@@ -299,6 +300,12 @@ export async function GET(request: Request) {
               where: payableWhere,
               _sum: { outstandingVnd: true },
             }),
+        !showProfit
+          ? Promise.resolve({ _sum: { vndAmount: null } })
+          : prisma.groupIncome.aggregate({
+              where: { departure: departureScopeWhere },
+              _sum: { vndAmount: true },
+            }),
       ]);
 
     // Without permission to see costs the figures are left out, not shown as zero.
@@ -312,6 +319,8 @@ export async function GET(request: Request) {
     );
     const plannedCostVnd = Number(plannedAgg._sum.vndAmount ?? 0);
     const actualCostVnd = Number(actualAgg._sum.vndAmount ?? 0);
+    // Tips, head fees and the like: they belong to the group, not to one booking.
+    const otherIncomeVnd = Number(incomeAgg._sum.vndAmount ?? 0);
     const totalArVnd = Number(arAgg._sum.outstandingVnd ?? 0);
     const totalApVnd = Number(apAgg._sum.outstandingVnd ?? 0);
 
@@ -319,7 +328,9 @@ export async function GET(request: Request) {
       r.status !== "PAID" && r.dueDate !== null && r.dueDate < today;
 
     const settlements = departures.map((d) => {
-      const rev = d.bookings.reduce((s, b) => s + Number(b.totalAmountVnd), 0);
+      const rev =
+        d.bookings.reduce((s, b) => s + Number(b.totalAmountVnd), 0) +
+        d.incomes.reduce((s, i) => s + Number(i.vndAmount), 0);
       const planned = d.expenses
         .filter((e) => e.expenseStage === "PLANNED")
         .reduce((s, e) => s + Number(e.vndAmount), 0);
@@ -346,14 +357,15 @@ export async function GET(request: Request) {
       canViewProfit: showProfit,
       summary: {
         totalRevenueVnd,
+        otherIncomeVnd: showProfit ? otherIncomeVnd : null,
         totalCollectedVnd,
         totalBankFeeVnd,
         totalRefundedVnd,
         netCashInVnd,
         plannedCostVnd: showProfit ? plannedCostVnd : null,
         actualCostVnd: showProfit ? actualCostVnd : null,
-        estimatedProfitVnd: showProfit ? totalRevenueVnd - plannedCostVnd : null,
-        actualProfitVnd: showProfit ? totalRevenueVnd - actualCostVnd : null,
+        estimatedProfitVnd: showProfit ? totalRevenueVnd + otherIncomeVnd - plannedCostVnd : null,
+        actualProfitVnd: showProfit ? totalRevenueVnd + otherIncomeVnd - actualCostVnd : null,
         totalArVnd,
         totalApVnd: showProfit ? totalApVnd : null,
       },

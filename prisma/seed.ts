@@ -15,6 +15,7 @@ async function main() {
     { code: "CNY", name: "Chinese Yuan", symbol: "¥", decimalPlaces: 2 },
     { code: "KRW", name: "South Korean Won", symbol: "₩", decimalPlaces: 0 },
     { code: "JPY", name: "Japanese Yen", symbol: "¥", decimalPlaces: 0 },
+    { code: "TWD", name: "New Taiwan Dollar", symbol: "NT$", decimalPlaces: 0 },
   ];
 
   for (const c of currencies) {
@@ -35,6 +36,7 @@ async function main() {
         { fromCurrency: "CNY", toCurrency: "VND", buyRate: 3450, sellRate: 3560 },
         { fromCurrency: "KRW", toCurrency: "VND", buyRate: 17.5, sellRate: 18.6 },
         { fromCurrency: "JPY", toCurrency: "VND", buyRate: 162, sellRate: 170 },
+        { fromCurrency: "TWD", toCurrency: "VND", buyRate: 780, sellRate: 820 },
       ],
     });
   }

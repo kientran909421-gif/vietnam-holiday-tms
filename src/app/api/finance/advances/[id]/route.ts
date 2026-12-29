@@ -10,8 +10,13 @@ import { generateCode } from "@/lib/code-generator";
 import { dateOnlySchema, parseBody, round2, toDate } from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
+/** Notes prefix of the single cost line written for a whole advance. */
+const ADVANCE_PREFIX = "Chi từ tạm ứng";
+
 const schema = z.object({
   spentAmountVnd: z.coerce.number().min(0),
+  /** Tips, head fees and other money the guide took from the guests for the company. */
+  collectedAmountVnd: z.coerce.number().min(0).default(0),
   category: z.nativeEnum(ExpenseCategory).default("OPERATION"),
   incurredDate: dateOnlySchema,
   /** False when the receipts were already entered as separate costs. */
@@ -20,7 +25,7 @@ const schema = z.object({
 });
 
 /**
- * Settles an advance. Returned = issued - spent; a negative value is what the company
+ * Settles an advance. Returned = issued + collected - spent; a negative value is what the company
  * still pays back to the guide.
  */
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
@@ -40,6 +45,16 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (current.status === "SETTLED") throw new ApiError(409, "Phiếu tạm ứng này đã được hoàn ứng.");
 
       if (d.createExpense && d.spentAmountVnd > 0) {
+        const guideCosts = await tx.expense.findMany({
+          where: { departureId: current.departureId, expenseStage: "ACTUAL", paidByGuide: true },
+          select: { notes: true },
+        });
+        if (guideCosts.some((e) => !e.notes?.startsWith(ADVANCE_PREFIX))) {
+          throw new ApiError(
+            409,
+            "Chuyến đã có chi phí HDV trả nhập theo từng khoản. Bỏ chọn mục ghi thêm chi phí để không bị tính hai lần."
+          );
+        }
         await tx.expense.create({
           data: {
             voucherNo: generateCode("PC"),
@@ -53,7 +68,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
             vndAmount: d.spentAmountVnd,
             incurredDate: toDate(d.incurredDate),
             paymentStatus: "PAID",
-            notes: `Chi từ tạm ứng ${current.code}${d.notes ? `: ${d.notes}` : ""}`,
+            paidByGuide: true,
+            notes: `${ADVANCE_PREFIX} ${current.code}${d.notes ? `: ${d.notes}` : ""}`,
           },
         });
       }
@@ -62,7 +78,10 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
         data: {
           status: "SETTLED",
           spentAmountVnd: d.spentAmountVnd,
-          returnedAmountVnd: round2(Number(current.issuedAmountVnd) - d.spentAmountVnd),
+          collectedAmountVnd: d.collectedAmountVnd,
+          returnedAmountVnd: round2(
+            Number(current.issuedAmountVnd) + d.collectedAmountVnd - d.spentAmountVnd
+          ),
           settledAt: new Date(),
           notes: [current.notes, d.notes].filter(Boolean).join(" | ") || null,
         },
@@ -76,6 +95,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       newValues: {
         code: advance.code,
         spentAmountVnd: d.spentAmountVnd,
+        collectedAmountVnd: d.collectedAmountVnd,
         returnedAmountVnd: Number(advance.returnedAmountVnd),
       },
     });

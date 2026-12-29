@@ -61,6 +61,7 @@ export interface Advance {
   code: string;
   issuedAmountVnd: string;
   spentAmountVnd: string;
+  collectedAmountVnd: string;
   returnedAmountVnd: string;
   status: string;
   issuedAt: string;
@@ -72,6 +73,7 @@ export interface Settlement {
   id: string;
   code: string;
   tourName: string;
+  otherIncomeVnd: number;
   status: string;
   isLocked: boolean;
   revenueVnd: number;

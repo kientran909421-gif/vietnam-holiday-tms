@@ -15,7 +15,13 @@ import { FormDialog } from "@/components/ui/form-dialog";
 import { Modal } from "@/components/ui/modal";
 import { ErrorState } from "@/components/ui/states";
 import { errorText, sendJson } from "@/lib/client-api";
-import { EXPENSE_CATEGORIES, type RateRow } from "@/lib/form-options";
+import { CURRENCIES, EXPENSE_CATEGORIES, type RateRow } from "@/lib/form-options";
+import {
+  EMPTY_AGENT_DETAILS,
+  readAgentDetails,
+  type AgentDetails,
+} from "@/lib/quotations/agent-details";
+import { AgentDetailsFields, AgentQuoteSheet, type QuoteCompany } from "./agent-quote";
 import { useApiData } from "@/lib/use-api-data";
 import { calculateQuotationPricing } from "@/lib/pricing/calculator";
 import { formatCompactVnd, formatCurrency } from "@/lib/utils";
@@ -41,6 +47,7 @@ interface QuotationRow {
     pricingMode: PricingMode;
     targetProfitPercent: string;
     notes: string | null;
+    itinerarySnapshot: unknown;
     totalSellOriginal: string;
     estimatedProfitVnd?: string;
     items?: Array<{
@@ -85,10 +92,9 @@ interface QuotationsResponse {
   customers: LookupCustomer[];
   agents: LookupAgent[];
   exchangeRates: RateRow[];
+  company: QuoteCompany | null;
   permissions: Record<string, string>;
 }
-
-const CURRENCIES = ["VND", "USD", "EUR", "CNY", "KRW", "JPY"];
 
 const STATUS_LABELS: Record<string, string> = {
   DRAFT: "Nháp",
@@ -167,7 +173,12 @@ export function QuotationsWorkspace() {
   const [previewQuote, setPreviewQuote] = React.useState<QuotationRow | null>(null);
   const [form, setForm] = React.useState(EMPTY_FORM);
   const [items, setItems] = React.useState<CostItem[]>(SAMPLE_ITEMS);
+  const [agentDetails, setAgentDetails] = React.useState<AgentDetails>(EMPTY_AGENT_DETAILS);
   const row = editing === "new" ? null : editing;
+  const dayCount =
+    form.departureDate && form.returnDate
+      ? Math.round((Date.parse(form.returnDate) - Date.parse(form.departureDate)) / 86_400_000) + 1
+      : 0;
 
   /** 0 when no rate was saved: the user then has to type one, and the server refuses 0. */
   const rateOf = React.useCallback(
@@ -186,6 +197,7 @@ export function QuotationsWorkspace() {
       const currencyCode = preset.businessLine === "INBOUND" ? "USD" : "VND";
       setForm({ ...EMPTY_FORM, currencyCode, exchangeRate: rateOf(currencyCode), ...preset });
       setItems(SAMPLE_ITEMS);
+      setAgentDetails(EMPTY_AGENT_DETAILS);
       setFormError(null);
       setEditing("new");
     },
@@ -211,6 +223,7 @@ export function QuotationsWorkspace() {
       focPax: v?.paxTiers[0]?.focPax ?? 0,
       notes: v?.notes ?? "",
     });
+    setAgentDetails(readAgentDetails(v?.itinerarySnapshot) ?? EMPTY_AGENT_DETAILS);
     setItems(
       (v?.items ?? []).map((it) => ({
         category: it.category,
@@ -279,6 +292,7 @@ export function QuotationsWorkspace() {
         customerId: form.customerId || null,
         travelAgentId: form.travelAgentId || null,
         items,
+        agentDetails: form.businessLine === "INBOUND" ? agentDetails : null,
       });
       setEditing(null);
       reload();
@@ -288,6 +302,12 @@ export function QuotationsWorkspace() {
       setSaving(false);
     }
   }
+
+  // Older quotations have no sheet for the agent and keep the short print.
+  const previewAgent =
+    previewQuote?.businessLine === "INBOUND"
+      ? readAgentDetails(previewQuote.versions[0]?.itinerarySnapshot)
+      : null;
 
   const columns: ColumnDef<QuotationRow>[] = [
     { accessorKey: "code", header: "Mã BG" },
@@ -805,6 +825,15 @@ export function QuotationsWorkspace() {
             </div>
           </div>
 
+          {form.businessLine === "INBOUND" && (
+            <AgentDetailsFields
+              value={agentDetails}
+              currency={form.currencyCode}
+              dayCount={dayCount}
+              onChange={setAgentDetails}
+            />
+          )}
+
           <div>
             <label className="mb-1 block text-xs font-medium">Ghi chú báo giá</label>
             <Textarea
@@ -831,7 +860,36 @@ export function QuotationsWorkspace() {
         title="Bản in Báo giá — VietNam Holiday"
         size="lg"
       >
-        {previewQuote && (
+        {previewQuote && previewAgent && previewQuote.versions[0]?.paxTiers[0] && (
+          <div className="space-y-4">
+            <AgentQuoteSheet
+              quote={{
+                code: previewQuote.code,
+                title: previewQuote.title,
+                agent: previewQuote.travelAgent?.companyName ?? "",
+                currency: previewQuote.currencyCode,
+                period: [previewQuote.departureDate, previewQuote.returnDate]
+                  .flatMap((d) => (d ? [d.slice(0, 10)] : []))
+                  .join(" - "),
+                validUntil: previewQuote.validUntil?.slice(0, 10) ?? null,
+                tierLabel: previewQuote.versions[0].paxTiers[0].tierLabel,
+                pricePerPax: Number(previewQuote.versions[0].paxTiers[0].sellPricePerPaxOriginal),
+              }}
+              details={previewAgent}
+              company={data?.company ?? null}
+            />
+            <div className="flex justify-end gap-2 print:hidden">
+              <Button variant="outline" onClick={() => setPreviewQuote(null)}>
+                Đóng
+              </Button>
+              <Button onClick={() => window.print()}>
+                <Printer className="h-4 w-4" />
+                In / Lưu PDF
+              </Button>
+            </div>
+          </div>
+        )}
+        {previewQuote && !previewAgent && (
           <div className="space-y-4 text-sm">
             <div className="flex items-start justify-between border-b pb-4">
               <div>

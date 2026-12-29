@@ -50,6 +50,7 @@ interface AgentRow {
 
 const MARKET_LABELS: Record<string, string> = {
   CHINA: "Trung Quốc",
+  TAIWAN: "Đài Loan",
   SOUTH_KOREA: "Hàn Quốc",
   JAPAN: "Nhật Bản",
   EUROPE: "Châu Âu",

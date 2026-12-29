@@ -6,7 +6,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatCurrency(amount: number, currency = "VND"): string {
-  const decimals = ["VND", "KRW", "JPY"].includes(currency) ? 0 : 2;
+  const decimals = ["VND", "KRW", "JPY", "TWD"].includes(currency) ? 0 : 2;
   return new Intl.NumberFormat("vi-VN", {
     style: "currency",
     currency,

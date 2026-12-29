@@ -87,6 +87,7 @@ export async function GET(request: Request) {
       expiringQuotations,
       overdueReceivables,
       overdueTasks,
+      incomeAgg,
     ] = await Promise.all([
       prisma.booking.aggregate({
         where: bookingWhere,
@@ -139,6 +140,10 @@ export async function GET(request: Request) {
         where: {
           AND: [departureWhere, upcoming],
           vehicleAssignments: { none: { status: { notIn: ["CANCELLED", "REPLACED"] } } },
+          // A vehicle hired from a supplier is a service order, not a vehicle of the fleet.
+          serviceOrders: {
+            none: { serviceCategory: "TRANSPORT", status: { not: "CANCELLED" } },
+          },
         },
       }),
       prisma.serviceOrder.count({
@@ -185,6 +190,10 @@ export async function GET(request: Request) {
               }),
         },
       }),
+      prisma.groupIncome.aggregate({
+        where: { departure: costWhere },
+        _sum: { vndAmount: true },
+      }),
     ]);
 
     const totalRevenue = Number(bookingAgg._sum.totalAmountVnd ?? 0);
@@ -192,6 +201,9 @@ export async function GET(request: Request) {
     const inboundRevenue = Number(inboundRevAgg._sum.totalAmountVnd ?? 0);
     const plannedCost = Number(plannedExpenseAgg._sum.vndAmount ?? 0);
     const actualCost = Number(actualExpenseAgg._sum.vndAmount ?? 0);
+
+    /** Tips, head fees and other money of the groups besides the tour price. */
+    const otherIncome = Number(incomeAgg._sum.vndAmount ?? 0);
 
     const alerts = [
       {
@@ -252,8 +264,8 @@ export async function GET(request: Request) {
         inboundRevenue,
         plannedCost: showProfit ? plannedCost : null,
         actualCost: showProfit ? actualCost : null,
-        estimatedProfit: showProfit ? totalRevenue - plannedCost : null,
-        actualProfit: showProfit ? totalRevenue - actualCost : null,
+        estimatedProfit: showProfit ? totalRevenue + otherIncome - plannedCost : null,
+        actualProfit: showProfit ? totalRevenue + otherIncome - actualCost : null,
         totalBookings: bookingAgg._count.id,
         totalPax: bookingAgg._sum.totalPax ?? 0,
         operatingTours,

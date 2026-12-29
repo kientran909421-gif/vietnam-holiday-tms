@@ -3,6 +3,7 @@ import { z } from "zod";
 import { BookingStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { GUIDE_PRIVATE } from "@/lib/record-schemas";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { bookingScope, canSeeSupplierCosts, withoutCosts } from "@/lib/auth/scope-where";
@@ -79,7 +80,7 @@ export async function GET(
         customer: true,
         travelAgent: { include: { contacts: { where: { isPrimary: true }, take: 1 } } },
         salesStaff: { select: { id: true, fullName: true, phone: true } },
-        passengers: { include: { passenger: true } },
+        passengers: { include: { passenger: true }, orderBy: { passenger: { createdAt: "asc" } } },
         roomAllocations: true,
         statusHistory: {
           include: { changedBy: { select: { email: true } } },
@@ -93,7 +94,7 @@ export async function GET(
             operationSheet: true,
             guideAssignments: {
               where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
-              include: { guide: { include: { languages: true } } },
+              include: { guide: { omit: GUIDE_PRIVATE, include: { languages: true } } },
             },
             vehicleAssignments: {
               where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
@@ -103,6 +104,7 @@ export async function GET(
               include: { supplier: { select: { name: true, supplierType: true } } },
             },
             expenses: { orderBy: { incurredDate: "desc" } },
+            incomes: { select: { vndAmount: true } },
             operationTasks: { orderBy: { dueDate: "asc" } },
           },
         },
@@ -135,9 +137,13 @@ export async function GET(
           .reduce((s, e) => s + Number(e.vndAmount), 0)
       : null;
 
+    const incomeVnd = (booking.departure?.incomes ?? []).reduce((s, i) => s + Number(i.vndAmount), 0);
+    const earnedVnd = Number(booking.totalAmountVnd) + incomeVnd;
+
     const departure = booking.departure && {
       ...booking.departure,
       expenses: showProfit ? booking.departure.expenses : [],
+      incomes: undefined,
     };
 
     return NextResponse.json({
@@ -152,9 +158,9 @@ export async function GET(
         plannedCostVnd,
         actualCostVnd,
         estimatedProfitVnd:
-          plannedCostVnd !== null ? Number(booking.totalAmountVnd) - plannedCostVnd : null,
+          plannedCostVnd !== null ? earnedVnd - plannedCostVnd : null,
         actualProfitVnd:
-          actualCostVnd !== null ? Number(booking.totalAmountVnd) - actualCostVnd : null,
+          actualCostVnd !== null ? earnedVnd - actualCostVnd : null,
       },
       permissions: auth.permissionMap,
       role: auth.session.role,

@@ -21,6 +21,11 @@ interface GuideRow {
   email: string | null;
   guideType: string;
   licenseNumber: string | null;
+  licenseExpiry: string | null;
+  foreignName: string | null;
+  /** Only sent to those who prepare the contract. */
+  dateOfBirth?: string | null;
+  idCardNumber?: string | null;
   defaultDailyRateVnd?: string;
   status: string;
   user: { email: string } | null;
@@ -142,6 +147,10 @@ export default function GuidesPage() {
             email: row?.email ?? "",
             guideType: row?.guideType ?? "BOTH",
             licenseNumber: row?.licenseNumber ?? "",
+            licenseExpiry: row?.licenseExpiry?.slice(0, 10) ?? "",
+            foreignName: row?.foreignName ?? "",
+            dateOfBirth: row?.dateOfBirth?.slice(0, 10) ?? "",
+            idCardNumber: row?.idCardNumber ?? "",
             defaultDailyRateVnd: String(Number(row?.defaultDailyRateVnd ?? 1200000)),
             languagesText: row?.languages.map((l) => l.languageCode).join(", ") ?? "VI, EN",
             ...(row ? { status: row.status } : {}),
@@ -153,6 +162,14 @@ export default function GuidesPage() {
             { name: "email", label: "Email", type: "email" },
             { name: "guideType", label: "Loại HDV", type: "select", options: toOptions(TYPES) },
             { name: "licenseNumber", label: "Số thẻ HDV" },
+            { name: "licenseExpiry", label: "Thẻ có giá trị đến", type: "date" },
+            {
+              name: "foreignName",
+              label: "Tên tiếng Trung / tiếng Anh",
+              hint: "In trên giấy tờ cho khách và đại lý",
+            },
+            { name: "dateOfBirth", label: "Ngày sinh", type: "date" },
+            { name: "idCardNumber", label: "Số CCCD", hint: "Đủ 12 số, dùng cho hợp đồng HDV" },
             { name: "defaultDailyRateVnd", label: "Thù lao / ngày (VND)", type: "number" },
             {
               name: "languagesText",

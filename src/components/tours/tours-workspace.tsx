@@ -424,6 +424,7 @@ export function ToursWorkspace() {
                 <option value="CNY">CNY</option>
                 <option value="KRW">KRW</option>
                 <option value="JPY">JPY</option>
+                <option value="TWD">TWD</option>
               </Select>
             </div>
             <div>

@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 
     const crm = await scopeFor(auth, "crm");
 
-    const [quotations, tours, customers, agents, exchangeRates] = await Promise.all([
+    const [quotations, tours, customers, agents, exchangeRates, company] = await Promise.all([
       prisma.quotation.findMany({
         where,
         include: {
@@ -73,6 +73,10 @@ export async function GET(request: Request) {
         distinct: ["fromCurrency"],
         orderBy: [{ fromCurrency: "asc" }, { effectiveFrom: "desc" }],
       }),
+      prisma.companyProfile.findUnique({
+        where: { id: 1 },
+        select: { legalName: true, agentContact: true, agentTerms: true },
+      }),
     ]);
 
     // Whoever builds quotations types the costs in, so only pure viewers lose them.
@@ -85,6 +89,7 @@ export async function GET(request: Request) {
       customers,
       agents,
       exchangeRates,
+      company,
       permissions: auth.permissionMap,
     });
   } catch (error) {

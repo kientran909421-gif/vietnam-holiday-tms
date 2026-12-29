@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -30,9 +31,10 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
+  // Directly under <body>, so that printing can leave out the whole page behind it.
+  return createPortal(
     <div className="print-modal-root fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="print-modal-backdrop fixed inset-0 bg-black/50 backdrop-blur-[1px] print:hidden"
@@ -67,6 +69,7 @@ export function Modal({
         </div>
         <div className="print-modal-body overflow-y-auto p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

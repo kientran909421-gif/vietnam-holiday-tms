@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { readAgentDetails } from "@/lib/quotations/agent-details";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertSalesRecordScope } from "@/lib/auth/scope-guard";
 import { generateCode } from "@/lib/code-generator";
@@ -102,6 +103,9 @@ export async function POST(
         Boolean(auth.permissionMap["bookings:approve"])
       );
 
+      const quotedDays = (readAgentDetails(latestVersion?.itinerarySnapshot)?.days ?? []).map(
+        (day) => ({ title: "", program: "", titleZh: day.title, programZh: day.program })
+      );
       const departure = await tx.departure.create({
         data: {
           code: generateCode("DEP"),
@@ -113,9 +117,8 @@ export async function POST(
           bookedPax: totalPax,
           status: "CONFIRMED",
           operationSheet: {
-            create: {
-              generalNotes: `Khởi tạo tự động từ Báo giá ${quotation.code} (${quotation.businessLine})`,
-            },
+            // The program quoted to the agent becomes the program of the group.
+            create: quotedDays.length > 0 ? { dailyScheduleSnapshot: quotedDays } : {},
           },
         },
       });

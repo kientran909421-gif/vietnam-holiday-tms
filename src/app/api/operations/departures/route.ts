@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { BusinessLine, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
+import { GUIDE_PRIVATE } from "@/lib/record-schemas";
 import { canViewCostAndProfit } from "@/lib/auth/rbac";
 import {
   bookingScope,
@@ -37,7 +38,7 @@ export async function GET(request: Request) {
           operationSheet: true,
           guideAssignments: {
             where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
-            include: { guide: { include: { languages: true } } },
+            include: { guide: { omit: GUIDE_PRIVATE, include: { languages: true } } },
           },
           vehicleAssignments: {
             where: { status: { notIn: ["CANCELLED", "REPLACED"] } },
@@ -68,6 +69,7 @@ export async function GET(request: Request) {
         ? Promise.resolve([])
         : prisma.guide.findMany({
             where: { deletedAt: null, status: "ACTIVE" },
+            omit: GUIDE_PRIVATE,
             include: { languages: true },
             orderBy: { fullName: "asc" },
           }),

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { canSeeSupplierCosts, guideScope, withoutCosts } from "@/lib/auth/scope-where";
 import { generateCode } from "@/lib/code-generator";
-import { createGuideSchema } from "@/lib/record-schemas";
+import { createGuideSchema, GUIDE_PRIVATE } from "@/lib/record-schemas";
 import { recordAuditLog } from "@/lib/audit";
 
 export async function GET() {
@@ -13,6 +13,8 @@ export async function GET() {
   try {
     const guides = await prisma.guide.findMany({
       where: { AND: [{ deletedAt: null }, guideScope(auth)] },
+      omit:
+        auth.permissionMap["guides:edit"] || auth.session.role === "GUIDE" ? undefined : GUIDE_PRIVATE,
       include: {
         languages: true,
         user: { select: { email: true } },
@@ -55,6 +57,10 @@ export async function POST(request: Request) {
         email: d.email || null,
         guideType: d.guideType,
         licenseNumber: d.licenseNumber || null,
+        licenseExpiry: d.licenseExpiry,
+        foreignName: d.foreignName || null,
+        dateOfBirth: d.dateOfBirth,
+        idCardNumber: d.idCardNumber || null,
         operatingRegions: d.operatingRegions,
         defaultDailyRateVnd: d.defaultDailyRateVnd,
         languages: {

@@ -24,7 +24,8 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
       }
       const expense = await tx.expense.findUnique({ where: { id } });
       if (!expense) throw new ApiError(404, "Không tìm thấy phiếu chi phí.");
-      if (expense.serviceOrderId || expense.assignmentId) {
+      const fromAssignment = expense.serviceOrderId || expense.assignmentId;
+      if (expense.expenseStage === "PLANNED" && fromAssignment) {
         throw new ApiError(
           409,
           "Chi phí này sinh ra từ đơn dịch vụ hoặc phân công. Hãy hủy đơn hoặc phân công tương ứng."
@@ -33,8 +34,20 @@ export async function DELETE(_request: Request, context: { params: Promise<{ id:
       // Payments lock the payable first, so a payment in progress finishes before this check.
       await tx.$executeRaw`SELECT id FROM supplier_payables WHERE expense_id = ${id}::uuid FOR UPDATE`;
       const paid = await tx.supplierPayment.count({ where: { payable: { expenseId: id } } });
-      if (paid > 0 || expense.paymentStatus !== "UNPAID") {
+      if (paid > 0 || (expense.paymentStatus !== "UNPAID" && !expense.paidByGuide)) {
         throw new ApiError(409, "Chi phí này đã có thanh toán cho nhà cung cấp, không thể xóa.");
+      }
+      if (expense.paidByGuide) {
+        const settled = await tx.tourAdvance.count({
+          where: {
+            departureId: expense.departureId,
+            status: "SETTLED",
+            ...(expense.guideId ? { guideId: expense.guideId } : {}),
+          },
+        });
+        if (settled > 0) {
+          throw new ApiError(409, "HDV đã hoàn ứng theo chi phí này, không thể xóa.");
+        }
       }
       await tx.supplierPayable.deleteMany({ where: { expenseId: id } });
       await tx.expense.delete({ where: { id } });

@@ -248,6 +248,11 @@ export async function DELETE(request: Request) {
       if (scopeError) return { response: scopeError };
       assertOpen(departure);
 
+      const actual = await tx.expense.count({ where: { assignmentId: id, expenseStage: "ACTUAL" } });
+      if (actual > 0) {
+        throw new ApiError(409, "Phân công này đã có chi phí thực tế. Hãy xóa chi phí đó trước.");
+      }
+
       let label: string;
       /** Costs created before assignments were linked can only be recognised by guide or plate. */
       let legacy: Prisma.ExpenseWhereInput;

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Lock, LockOpen, Plus, Trash2 } from "lucide-react";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { Card, CardContent } from "@/components/ui/card";
@@ -351,7 +352,9 @@ export function FinanceWorkspace() {
                     main={formatCurrency(Number(a.issuedAmountVnd))}
                     note={
                       a.status === "SETTLED"
-                        ? `Đã chi ${formatCompactVnd(Number(a.spentAmountVnd))}, trả lại ${formatCompactVnd(
+                        ? `Đã chi ${formatCompactVnd(Number(a.spentAmountVnd))}, thu hộ ${formatCompactVnd(
+                            Number(a.collectedAmountVnd)
+                          )}, trả lại ${formatCompactVnd(
                             Number(a.returnedAmountVnd)
                           )}`
                         : undefined
@@ -382,6 +385,9 @@ export function FinanceWorkspace() {
                   )} • Thực tế ${money(s.actualCostVnd)}`}
                 >
                   <Amount main={money(s.actualProfitVnd)} note="Lãi thực tế" />
+                  <Link href={`/operations/${s.id}`} className="text-xs text-accent hover:underline">
+                    Hồ sơ đoàn
+                  </Link>
                   <Badge variant={s.isLocked ? "success" : "secondary"}>
                     {label(DEPARTURE_STATUS_LABELS, s.status)}
                   </Badge>

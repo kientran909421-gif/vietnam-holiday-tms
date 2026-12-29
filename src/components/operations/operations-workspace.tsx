@@ -7,12 +7,14 @@ import {
   Bus,
   CheckCircle2,
   FileText,
+  FolderOpen,
   Pencil,
   Plus,
   Printer,
   UserCheck,
   X,
 } from "lucide-react";
+import { ServiceOrderDialog } from "@/components/dossier/service-order-dialog";
 import { useBusinessLine } from "@/components/providers/app-providers";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,10 +26,9 @@ import { ALLOWED_DEPARTURE_TRANSITIONS } from "@/lib/booking/state-machine";
 import { errorText, sendJson } from "@/lib/client-api";
 import {
   BOOKING_STATUS_LABELS,
-  currencyFields,
   DEPARTURE_STATUS_LABELS,
   EXPENSE_CATEGORIES,
-  toOptions,
+  SERVICE_ORDER_STATUS,
   VEHICLE_TYPES,
   withEmpty,
 } from "@/lib/form-options";
@@ -46,6 +47,7 @@ interface DepartureItem {
   status: DepartureStatus;
   isLocked: boolean;
   opsStaff: { id: string; fullName: string } | null;
+  partnerSharePercent?: string;
   tour: { code: string; name: string };
   guideAssignments: Array<{ id: string; guide: { fullName: string; phone: string } }>;
   vehicleAssignments: Array<{ id: string; vehicle: { plateNumber: string; seatCapacity: number } }>;
@@ -77,7 +79,7 @@ interface OperationsResponse {
     vehicleType: keyof typeof VEHICLE_TYPES;
     seatCapacity: number;
   }>;
-  suppliers: Array<{ id: string; name: string }>;
+  suppliers: Array<{ id: string; name: string; supplierType?: string }>;
   opsStaff: Array<{ id: string; fullName: string }>;
   permissions: Record<string, string>;
   appliedScope: string;
@@ -106,13 +108,9 @@ const STATUS_ACTIONS: Record<DepartureStatus, string> = {
   CANCELLED: "Hủy chuyến",
 };
 
-const ORDER_STATUS: Record<string, string> = {
-  DRAFT: "Nháp",
-  REQUESTED: "Chờ NCC xác nhận",
-  CONFIRMED: "Đã xác nhận",
-  COMPLETED: "Đã sử dụng",
-  CANCELLED: "Đã hủy",
-};
+const hasVehicle = (d: DepartureItem) =>
+  d.vehicleAssignments.length > 0 ||
+  d.serviceOrders.some((o) => o.serviceCategory === "TRANSPORT" && o.status !== "CANCELLED");
 
 const isUpcoming = (d: DepartureItem) => d.status === "PLANNED" || d.status === "CONFIRMED";
 
@@ -120,7 +118,7 @@ function hasIssue(d: DepartureItem): boolean {
   return (
     (isUpcoming(d) || d.status === "OPERATING") &&
     (d.guideAssignments.length === 0 ||
-      d.vehicleAssignments.length === 0 ||
+      !hasVehicle(d) ||
       d.serviceOrders.some((o) => o.status === "DRAFT" || o.status === "REQUESTED"))
   );
 }
@@ -240,7 +238,12 @@ export function OperationsWorkspace() {
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-accent">{dep.code}</span>
+                        <Link
+                          href={`/operations/${dep.id}`}
+                          className="text-xs font-semibold text-accent hover:underline"
+                        >
+                          {dep.code}
+                        </Link>
                         <Badge variant={dep.businessLine === "INBOUND" ? "accent" : "secondary"}>
                           {dep.businessLine}
                         </Badge>
@@ -325,7 +328,7 @@ export function OperationsWorkspace() {
                                     : "warning"
                               }
                             >
-                              {ORDER_STATUS[o.status]}
+                              {SERVICE_ORDER_STATUS[o.status]}
                             </Badge>
                             {editable && o.status === "DRAFT" && (
                               <Button
@@ -432,13 +435,19 @@ export function OperationsWorkspace() {
                         onClick={() => setDialog({ type: "EDIT", departure: dep })}
                       >
                         <Pencil className="h-3.5 w-3.5" />
-                        Phụ trách & số chỗ
+                        Sửa chuyến
                       </Button>
                     )}
-                    <Button variant="accent" size="sm" onClick={() => setOpSheetId(dep.id)}>
+                    <Button variant="outline" size="sm" onClick={() => setOpSheetId(dep.id)}>
                       <FileText className="h-3.5 w-3.5" />
-                      Lệnh điều hành
+                      Tóm tắt
                     </Button>
+                    <Link href={`/operations/${dep.id}`}>
+                      <Button variant="accent" size="sm">
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        Hồ sơ đoàn
+                      </Button>
+                    </Link>
                   </div>
                 </CardContent>
               </Card>
@@ -486,10 +495,23 @@ export function OperationsWorkspace() {
         <FormDialog
           title={`Chuyến ${dialog.departure.code}`}
           initial={{
+            code: dialog.departure.code,
             opsStaffId: dialog.departure.opsStaff?.id ?? "",
+            partnerSharePercent: String(Number(dialog.departure.partnerSharePercent ?? 0)),
             maxCapacity: String(dialog.departure.maxCapacity),
           }}
           fields={[
+            {
+              name: "code",
+              label: "Mã đoàn",
+              required: true,
+              hint: "Theo mẫu của công ty: ĐẠILÝ_SÂNBAY_NGÀY, ví dụ AGENT_HAN_261105",
+            },
+            {
+              name: "partnerSharePercent",
+              label: "Chia lợi nhuận cho đối tác (%)",
+              type: "number",
+            },
             {
               name: "opsStaffId",
               label: "Nhân viên phụ trách",
@@ -513,73 +535,10 @@ export function OperationsWorkspace() {
       )}
 
       {dialog?.type === "ORDER" && (
-        <FormDialog
-          title={`Đặt dịch vụ: ${dialog.departure.code}`}
-          description="Chi phí dự kiến của chuyến được cập nhật theo đơn này."
-          initial={{
-            serviceCategory: "HOTEL",
-            serviceDateFrom: dialog.departure.departureDate.slice(0, 10),
-            serviceDateTo: dialog.departure.returnDate.slice(0, 10),
-            quantity: "1",
-            currencyCode: "VND",
-            exchangeRate: "1",
-          }}
-          fields={(values) => [
-            {
-              name: "supplierId",
-              label: "Nhà cung cấp",
-              type: "select",
-              required: true,
-              options: withEmpty(
-                "-- Chọn --",
-                (data?.suppliers ?? []).map((s) => ({ value: s.id, label: s.name }))
-              ),
-            },
-            {
-              name: "serviceCategory",
-              label: "Loại dịch vụ",
-              type: "select",
-              options: toOptions(EXPENSE_CATEGORIES),
-            },
-            { name: "serviceDateFrom", label: "Từ ngày", type: "date", required: true },
-            { name: "serviceDateTo", label: "Đến ngày", type: "date", required: true },
-            { name: "quantity", label: "Số lượng", type: "number", required: true },
-            {
-              name: "unitCostOriginal",
-              label: `Đơn giá (${values.currencyCode})`,
-              type: "number",
-              required: true,
-            },
-            ...currencyFields(values),
-            {
-              name: "bookingId",
-              label: "Cho riêng Booking",
-              type: "select",
-              options: withEmpty(
-                "Cả đoàn",
-                dialog.departure.bookings
-                  .filter((b) => b.status !== "CANCELLED" && b.status !== "REFUNDED")
-                  .map((b) => ({ value: b.id, label: b.code }))
-              ),
-            },
-            { name: "cancellationDeadline", label: "Hạn hủy không phạt", type: "date" },
-            { name: "notes", label: "Ghi chú", wide: true },
-          ]}
-          onFieldChange={(values, name) =>
-            name === "currencyCode"
-              ? { ...values, exchangeRate: values.currencyCode === "VND" ? "1" : "" }
-              : values
-          }
-          submitLabel="Đặt dịch vụ"
-          onSubmit={async (values) => {
-            await sendJson("POST", "/api/service-orders", {
-              ...values,
-              departureId: dialog.departure.id,
-              bookingId: values.bookingId || null,
-              cancellationDeadline: values.cancellationDeadline || null,
-            });
-            reload();
-          }}
+        <ServiceOrderDialog
+          departure={dialog.departure}
+          suppliers={data?.suppliers ?? []}
+          onDone={reload}
           onClose={() => setDialog(null)}
         />
       )}
@@ -721,7 +680,7 @@ function OperationSheet({
                   {o.serviceDateFrom.slice(0, 10)} — {o.supplier.name}
                 </span>
                 <span>
-                  {ORDER_STATUS[o.status]}
+                  {SERVICE_ORDER_STATUS[o.status]}
                   {o.confirmationCode ? ` • ${o.confirmationCode}` : ""}
                 </span>
               </div>

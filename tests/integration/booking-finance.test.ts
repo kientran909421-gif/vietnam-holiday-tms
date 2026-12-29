@@ -14,6 +14,7 @@ import * as payablePayments from "@/app/api/finance/payables/[id]/payments/route
 import * as advances from "@/app/api/finance/advances/route";
 import * as advance from "@/app/api/finance/advances/[id]/route";
 import * as rates from "@/app/api/finance/exchange-rates/route";
+import * as actuals from "@/app/api/operations/departures/[id]/actuals/route";
 import * as settlement from "@/app/api/finance/settlement/route";
 import * as unlock from "@/app/api/finance/settlement/unlock/route";
 import * as overview from "@/app/api/finance/overview/route";
@@ -330,7 +331,14 @@ describe("settlement", () => {
     );
     const warned = await settle(accountant);
     refused(warned, 409);
-    expect(warned.body.warnings).toHaveLength(1);
+    // The customer's debt, and the guide's planned fee that has no real cost yet.
+    expect(warned.body.warnings).toHaveLength(2);
+    const fee = await prisma.expense.findFirstOrThrow({
+      where: { departureId: dep, category: "GUIDE", expenseStage: "PLANNED" },
+    });
+    const line = { plannedExpenseId: fee.id, originalAmount: 3_000_000, paidByGuide: false };
+    ok(await call(actuals.POST, { as: accountant, id: dep, body: { lines: [line] } }));
+    expect((await settle(accountant)).body.warnings).toHaveLength(1);
     ok(await settle(accountant, { acknowledgeWarnings: true }));
 
     refused(

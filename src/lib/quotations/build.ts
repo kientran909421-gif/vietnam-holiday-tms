@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-error";
 import type { AuthorizedApiContext } from "@/lib/auth/session";
 import { customerScope, scopeFor } from "@/lib/auth/scope-where";
+import { agentDetailsSchema } from "@/lib/quotations/agent-details";
 import { calculateQuotationPricing } from "@/lib/pricing/calculator";
 import {
   assertCurrencyRate,
@@ -43,6 +44,7 @@ export const quotationSchema = z.object({
   payingPax: z.coerce.number().int().min(1).default(2),
   focPax: z.coerce.number().int().min(0).default(0),
   notes: z.string().optional().nullable(),
+  agentDetails: agentDetailsSchema.optional().nullable(),
   items: z.array(quoteItemSchema).min(1, "Cần ít nhất 1 hạng mục chi phí"),
 });
 
@@ -120,6 +122,7 @@ export function quotationVersion(d: QuotationInput, versionNumber: number) {
     totalSellVnd: calc.totalSellVnd,
     estimatedProfitVnd: calc.estimatedProfitVnd,
     notes: d.notes || null,
+    itinerarySnapshot: d.agentDetails ?? undefined,
     paxTiers: {
       create: {
         tierLabel: d.focPax > 0 ? `${d.payingPax}+${d.focPax} FOC` : `${d.payingPax} khách`,

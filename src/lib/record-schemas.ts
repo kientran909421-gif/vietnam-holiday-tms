@@ -10,9 +10,19 @@ import {
   VehicleOwnership,
   VehicleType,
 } from "@prisma/client";
-import { currencyCodeSchema } from "@/lib/validation";
+import { currencyCodeSchema, dateOnlySchema, toDate } from "@/lib/validation";
 
 /** Shared by the create and edit endpoints, so both accept exactly the same values. */
+
+/** Only the people who prepare the guide's contract may see these. */
+export const GUIDE_PRIVATE = { idCardNumber: true, dateOfBirth: true } as const;
+
+/** An empty date field clears the date. */
+const optionalDate = dateOnlySchema
+  .or(z.literal(""))
+  .nullable()
+  .transform((v) => (v ? toDate(v) : null))
+  .optional();
 
 export const createCustomerSchema = z.object({
   customerType: z.nativeEnum(CustomerType),
@@ -64,6 +74,17 @@ export const createGuideSchema = z.object({
   email: z.string().email().optional().or(z.literal("")),
   guideType: z.nativeEnum(GuideType).default("BOTH"),
   licenseNumber: z.string().optional().nullable(),
+  licenseExpiry: optionalDate,
+  foreignName: z.string().trim().optional().nullable(),
+  dateOfBirth: optionalDate,
+  /** Printed on the guide's contract. A wrong length is the usual typing mistake. */
+  idCardNumber: z
+    .string()
+    .trim()
+    .regex(/^(\d{9}|\d{12})$/, "Số CCCD phải có 12 chữ số (CMND cũ 9 chữ số)")
+    .or(z.literal(""))
+    .optional()
+    .nullable(),
   operatingRegions: z.array(z.string()).default(["Miền Bắc"]),
   defaultDailyRateVnd: z.coerce.number().min(0).default(1000000),
   languages: z

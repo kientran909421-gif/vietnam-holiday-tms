@@ -67,7 +67,12 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       entityType: "Guide",
       entityId: id,
       action: "UPDATE",
-      newValues: d,
+      newValues: {
+        ...d,
+        licenseExpiry: undefined,
+        dateOfBirth: undefined,
+        idCardNumber: d.idCardNumber === undefined ? undefined : "(đã đổi)",
+      },
     });
     return NextResponse.json({ guide });
   } catch (error) {

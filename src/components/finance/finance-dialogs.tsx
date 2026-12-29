@@ -3,6 +3,7 @@
 import { FormDialog } from "@/components/ui/form-dialog";
 import { sendJson, todayVn } from "@/lib/client-api";
 import {
+  CURRENCIES,
   currencyFields,
   EXPENSE_CATEGORIES,
   fillRate,
@@ -177,12 +178,14 @@ export function FinanceDialogs({ dialog, data, onDone, onClose }: Props) {
             },
             { name: "incurredDate", label: "Ngày phát sinh", type: "date", required: true },
             { name: "notes", label: "Ghi chú", wide: true },
+            { name: "paidByGuide", label: "HDV trả từ tiền tạm ứng", type: "checkbox" },
           ]}
           onFieldChange={(values, name) => fillRate(values, name, data.exchangeRates)}
           submitLabel="Lưu chi phí"
           onSubmit={(values) =>
             send("POST", "/api/finance/expenses", {
               ...values,
+              paidByGuide: values.paidByGuide === "true",
               supplierId: values.supplierId || null,
             })
           }
@@ -239,7 +242,7 @@ export function FinanceDialogs({ dialog, data, onDone, onClose }: Props) {
               label: "Ngoại tệ",
               type: "select",
               wide: true,
-              options: ["USD", "EUR", "CNY", "KRW", "JPY"].map((c) => ({ value: c, label: c })),
+              options: CURRENCIES.filter((c) => c !== "VND").map((c) => ({ value: c, label: c })),
             },
             { name: "buyRate", label: "Tỷ giá mua vào (VND)", type: "number", required: true },
             { name: "sellRate", label: "Tỷ giá bán ra (VND)", type: "number", required: true },
@@ -383,12 +386,18 @@ export function FinanceDialogs({ dialog, data, onDone, onClose }: Props) {
           title={`Hoàn ứng ${a.code}`}
           description={`${a.guide.fullName} đã nhận ${formatCurrency(
             Number(a.issuedAmountVnd)
-          )}. Phần chưa chi được ghi là tiền HDV trả lại.`}
-          initial={{ category: "GUIDE", incurredDate: todayVn(), createExpense: "true" }}
+          )}. HDV trả lại = tạm ứng + thu hộ - đã chi.`}
+          initial={{ collectedAmountVnd: "0", category: "GUIDE", incurredDate: todayVn(), createExpense: "true" }}
           fields={[
             {
               name: "spentAmountVnd",
               label: "Số tiền đã chi (VND)",
+              type: "number",
+              required: true,
+            },
+            {
+              name: "collectedAmountVnd",
+              label: "HDV thu hộ: tip, phí đầu khách (VND)",
               type: "number",
               required: true,
             },

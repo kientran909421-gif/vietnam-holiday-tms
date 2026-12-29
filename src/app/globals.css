@@ -61,10 +61,66 @@
   }
 }
 
+/* Documents look like paper on the screen too, also in the dark theme. */
+.document {
+  background: #ffffff;
+  color: #000000;
+  padding: 1.5rem;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.document table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.document th,
+.document td {
+  border: 1px solid #555555;
+  padding: 4px 6px;
+  vertical-align: top;
+  text-align: left;
+}
+
+.document th {
+  background: #eef2f6;
+  font-weight: 600;
+}
+
+.document .plain td {
+  border: none;
+  text-align: center;
+}
+
+.document .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
 @media print {
+  .document {
+    /* Keeps the outer table borders inside the printed area. */
+    padding: 0 1px !important;
+  }
+
   @page {
     size: A4 portrait;
     margin: 12mm;
+  }
+
+  @page landscape {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  .print-landscape {
+    page: landscape;
+  }
+
+  /* Only the open document is printed, not the page behind it. */
+  body:has(> .print-modal-root) > :not(.print-modal-root) {
+    display: none !important;
   }
 
   aside,

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { ExpenseCategory, ServiceOrderStatus } from "@prisma/client";
+import { ExpenseCategory, MealType, ServiceOrderStatus, ServicePayer } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { assertDepartureOpsScope } from "@/lib/auth/scope-guard";
@@ -18,7 +18,17 @@ import {
 } from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
 
+/** What was booked and who pays for it: can still be corrected after the order was made. */
+const orderDetails = {
+  serviceName: z.string().trim().max(200).optional().nullable(),
+  mealType: z.nativeEnum(MealType).optional().nullable().or(z.literal("")),
+  menu: z.string().trim().max(5000).optional().nullable(),
+  payer: z.nativeEnum(ServicePayer).optional(),
+  notes: z.string().optional().nullable(),
+};
+
 const createOrderSchema = z.object({
+  ...orderDetails,
   departureId: z.string().uuid(),
   supplierId: z.string().uuid(),
   serviceCategory: z.nativeEnum(ExpenseCategory),
@@ -26,16 +36,17 @@ const createOrderSchema = z.object({
   serviceDateFrom: dateOnlySchema,
   serviceDateTo: dateOnlySchema,
   quantity: z.coerce.number().positive().default(1),
+  nights: z.coerce.number().int().min(1).max(365).default(1),
   unitCostOriginal: z.coerce.number().min(0),
   currencyCode: currencyCodeSchema.default("VND"),
   exchangeRate: z.coerce.number().positive().default(1),
   cancellationDeadline: dateOnlySchema.optional().nullable(),
-  notes: z.string().optional().nullable(),
 });
 
 const patchOrderSchema = z.object({
+  ...orderDetails,
   id: z.string().uuid(),
-  status: z.nativeEnum(ServiceOrderStatus),
+  status: z.nativeEnum(ServiceOrderStatus).optional(),
   confirmationCode: z.string().optional().nullable(),
 });
 
@@ -88,8 +99,10 @@ export async function POST(request: Request) {
     const from = toDate(d.serviceDateFrom);
     const to = toDate(d.serviceDateTo);
     if (to < from) throw new ApiError(400, "Ngày kết thúc dịch vụ không được trước ngày bắt đầu.");
-    const originalAmount = round2(d.quantity * d.unitCostOriginal);
-    const plannedCostVnd = round2(d.quantity * d.unitCostOriginal * d.exchangeRate);
+    const originalAmount = round2(d.quantity * d.nights * d.unitCostOriginal);
+    const plannedCostVnd = round2(
+      d.quantity * d.nights * d.unitCostOriginal * d.exchangeRate
+    );
 
     const result = await prisma.$transaction(async (tx) => {
       const departure = await lockDeparture(tx, d.departureId);
@@ -127,6 +140,11 @@ export async function POST(request: Request) {
           serviceDateFrom: from,
           serviceDateTo: to,
           quantity: d.quantity,
+          nights: d.nights,
+          serviceName: d.serviceName || null,
+          mealType: d.mealType || null,
+          menu: d.menu || null,
+          payer: d.payer,
           unitCostOriginal: d.unitCostOriginal,
           currencyCode: d.currencyCode,
           exchangeRate: d.exchangeRate,
@@ -150,6 +168,7 @@ export async function POST(request: Request) {
           exchangeRate: d.exchangeRate,
           vndAmount: plannedCostVnd,
           incurredDate: from,
+          paidByGuide: order.payer === "GUIDE",
           notes: `Dự toán từ đơn đặt dịch vụ ${order.code}`,
         },
       });
@@ -207,17 +226,42 @@ export async function PATCH(request: Request) {
       }
 
       const existing = await tx.serviceOrder.findUniqueOrThrow({ where: { id: d.id } });
-      if (existing.status !== d.status && !ORDER_TRANSITIONS[existing.status].includes(d.status)) {
-        throw new ApiError(409, `Không thể chuyển đơn dịch vụ từ '${existing.status}' sang '${d.status}'.`);
+      const status = d.status ?? existing.status;
+      if (existing.status !== status && !ORDER_TRANSITIONS[existing.status].includes(status)) {
+        throw new ApiError(409, `Không thể chuyển đơn dịch vụ từ '${existing.status}' sang '${status}'.`);
+      }
+      const cancelling = status === "CANCELLED" && existing.status !== "CANCELLED";
+      const payerChanged = d.payer !== undefined && d.payer !== existing.payer;
+      if (cancelling || payerChanged) {
+        const actual = await tx.expense.count({
+          where: { serviceOrderId: d.id, expenseStage: "ACTUAL" },
+        });
+        if (actual > 0) {
+          throw new ApiError(
+            409,
+            "Đơn này đã có chi phí thực tế. Hãy xóa chi phí thực tế trước khi hủy đơn hoặc đổi người trả."
+          );
+        }
       }
       const order = await tx.serviceOrder.update({
         where: { id: d.id },
         data: {
-          status: d.status,
-          ...(d.confirmationCode !== undefined ? { confirmationCode: d.confirmationCode } : {}),
+          status,
+          payer: d.payer,
+          confirmationCode: d.confirmationCode,
+          notes: d.notes,
+          serviceName: d.serviceName === "" ? null : d.serviceName,
+          mealType: d.mealType === "" ? null : d.mealType,
+          menu: d.menu === "" ? null : d.menu,
         },
       });
-      if (d.status === "CANCELLED" && existing.status !== "CANCELLED") {
+      if (payerChanged) {
+        await tx.expense.updateMany({
+          where: { serviceOrderId: d.id, expenseStage: "PLANNED" },
+          data: { paidByGuide: d.payer === "GUIDE" },
+        });
+      }
+      if (cancelling) {
         await dropPlannedCosts(
           tx,
           departure.id,
@@ -233,9 +277,9 @@ export async function PATCH(request: Request) {
       actorUserId: auth.session.userId,
       entityType: "ServiceOrder",
       entityId: d.id,
-      action: "UPDATE_STATUS",
-      oldValues: { status: result.existing.status },
-      newValues: { status: result.order.status },
+      action: d.status ? "UPDATE_STATUS" : "UPDATE",
+      oldValues: { status: result.existing.status, payer: result.existing.payer },
+      newValues: { status: result.order.status, payer: result.order.payer },
     });
     return NextResponse.json({ order: result.order });
   } catch (error) {

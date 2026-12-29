@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getLiveSession } from "@/lib/auth/session";
 import { checkLivePermission } from "@/lib/auth/permissions-db";
+import { CompanyCard } from "@/components/settings/company-card";
 import { SecurityControlCenter } from "@/components/settings/security-control-center";
 
 export default async function SettingsPage() {
@@ -16,10 +17,13 @@ export default async function SettingsPage() {
   const canDelete = Boolean(checkLivePermission(live, "settings", "delete"));
 
   return (
-    <SecurityControlCenter
-      canEdit={canEdit}
-      canDelete={canDelete}
-      currentUserId={live.userId}
-    />
+    <div className="space-y-6">
+      <CompanyCard />
+      <SecurityControlCenter
+        canEdit={canEdit}
+        canDelete={canDelete}
+        currentUserId={live.userId}
+      />
+    </div>
   );
 }

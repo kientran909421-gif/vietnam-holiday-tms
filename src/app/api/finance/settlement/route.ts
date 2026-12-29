@@ -4,6 +4,8 @@ import { prisma } from "@/lib/prisma";
 import { requireApiPermission } from "@/lib/auth/session";
 import { requireFinanceApprover } from "@/lib/finance/access";
 import { ApiError, toErrorResponse } from "@/lib/api-error";
+import { loadSettlement } from "@/lib/departures/dossier";
+import { buildSettlement } from "@/lib/departures/settlement";
 import { lockDepartureAndBookings, moveDepartureBookings } from "@/lib/booking/service";
 import { parseBody, todayInVietnam } from "@/lib/validation";
 import { recordAuditLog } from "@/lib/audit";
@@ -44,7 +46,7 @@ export async function POST(request: Request) {
         throw new ApiError(409, `Còn ${openAdvances} phiếu tạm ứng HDV chưa hoàn ứng.`);
       }
 
-      const [debt, actual, openOrders] = await Promise.all([
+      const [debt, actual, openOrders, withoutInvoice, returned, settlementInput] = await Promise.all([
         tx.customerReceivable.aggregate({
           where: {
             booking: {
@@ -59,12 +61,41 @@ export async function POST(request: Request) {
         tx.serviceOrder.count({
           where: { departureId: dep.id, status: { in: ["DRAFT", "REQUESTED"] } },
         }),
+        tx.serviceOrder.count({
+          where: {
+            departureId: dep.id,
+            status: { not: "CANCELLED" },
+            payer: "COMPANY",
+            expenses: { some: { expenseStage: "ACTUAL", vndAmount: { gt: 0 } } },
+            invoices: { none: {} },
+          },
+        }),
+        tx.tourAdvance.aggregate({
+          where: { departureId: dep.id },
+          _sum: { returnedAmountVnd: true },
+        }),
+        loadSettlement(tx, dep.id),
       ]);
+      const settlement = buildSettlement(settlementInput);
       const warnings: string[] = [];
       const debtVnd = Number(debt._sum.outstandingVnd ?? 0);
       if (debtVnd > 0) warnings.push(`Khách còn nợ ${debtVnd.toLocaleString("vi-VN")} ₫.`);
       if (actual === 0) warnings.push("Chưa nhập chi phí thực tế nào, lợi nhuận sẽ bằng toàn bộ doanh thu.");
       if (openOrders > 0) warnings.push(`Còn ${openOrders} đơn dịch vụ chưa được xác nhận.`);
+      if (actual > 0 && settlement.missingActual > 0) {
+        warnings.push(`Còn ${settlement.missingActual} khoản dự toán chưa nhập thực chi.`);
+      }
+      if (withoutInvoice > 0) {
+        warnings.push(`Còn ${withoutInvoice} dịch vụ công ty thanh toán chưa có hóa đơn đầu vào.`);
+      }
+      const guideOpen = settlement.guide.balanceVnd - Number(returned._sum.returnedAmountVnd ?? 0);
+      if (Math.abs(guideOpen) >= 1) {
+        warnings.push(
+          guideOpen > 0
+            ? `HDV còn phải nộp lại ${guideOpen.toLocaleString("vi-VN")} ₫.`
+            : `Công ty còn phải trả HDV ${(-guideOpen).toLocaleString("vi-VN")} ₫.`
+        );
+      }
       if (warnings.length > 0 && !d.acknowledgeWarnings) {
         throw new ApiError(409, `Cần xác nhận trước khi khóa sổ: ${warnings.join(" ")}`, { warnings });
       }

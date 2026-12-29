@@ -16,7 +16,7 @@ export interface RateRow {
   sellRate: string;
 }
 
-const CURRENCIES = ["VND", "USD", "EUR", "CNY", "KRW", "JPY"];
+export const CURRENCIES = ["VND", "USD", "TWD", "CNY", "EUR", "KRW", "JPY"];
 
 /** Currency and rate fields. The rate only shows for foreign money: VND is always 1. */
 export function currencyFields(values: FormValues): FormField[] {
@@ -125,4 +125,33 @@ export const SUPPLIER_TYPES = {
   OTHER: "Khác",
 };
 
+export const PASSENGER_TYPES = {
+  ADULT: "Người lớn",
+  CHILD: "Trẻ em",
+  INFANT: "Em bé",
+  TOUR_LEADER: "Trưởng đoàn (T/L)",
+  FOC: "Miễn phí (FOC)",
+};
+
+export const PAYERS = { COMPANY: "Công ty thanh toán (CTTT)", GUIDE: "HDV thanh toán" };
+
+export const MEAL_TYPES = { BREAKFAST: "Ăn sáng", LUNCH: "Ăn trưa", DINNER: "Ăn tối" };
+
+export const INCOME_TYPES = {
+  TIP: "Tiền tip",
+  HEAD_FEE: "Phí đầu khách",
+  VISA: "Visa",
+  OPTIONAL_TOUR: "Tour tự chọn",
+  SHOPPING: "Mua sắm",
+  OTHER: "Khác",
+};
+
 export const BUSINESS_LINES = { DOMESTIC: "Nội địa", INBOUND: "Quốc tế (Inbound)" };
+
+export const SERVICE_ORDER_STATUS: Record<string, string> = {
+  DRAFT: "Nháp",
+  REQUESTED: "Chờ NCC xác nhận",
+  CONFIRMED: "Đã xác nhận",
+  COMPLETED: "Đã sử dụng",
+  CANCELLED: "Đã hủy",
+};

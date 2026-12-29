@@ -109,6 +109,7 @@ export function guideScope(ctx: ScopeContext): Prisma.GuideWhereInput {
 }
 
 const COST_KEYS = new Set([
+  "partnerSharePercent",
   "plannedCostVnd",
   "unitCostOriginal",
   "dailyRateVnd",
